@@ -1,3 +1,4 @@
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,6 +14,7 @@ const MAX_PORT_OFFSET: u16 = 30;
 
 struct BackendState {
     child: Mutex<Option<Child>>,
+    port: u16,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -33,6 +35,7 @@ pub fn run() {
 
             app.manage(BackendState {
                 child: Mutex::new(Some(child)),
+                port,
             });
 
             wait_for_backend(port, Duration::from_secs(20))?;
@@ -150,7 +153,70 @@ fn stop_backend(app: &tauri::AppHandle) {
             return;
         };
 
-        let _ = child.kill();
+        request_backend_shutdown(state.port);
+        let exited = wait_for_child_exit(&mut child, Duration::from_secs(8)).unwrap_or(false);
+        if !exited {
+            let _ = force_kill_backend_tree(&mut child);
+        }
         let _ = child.wait();
+    }
+}
+
+fn request_backend_shutdown(port: u16) {
+    let address = format!("{BACKEND_HOST}:{port}");
+    let socket_addr = match address.parse() {
+        Ok(addr) => addr,
+        Err(_) => return,
+    };
+
+    let mut stream = match TcpStream::connect_timeout(&socket_addr, Duration::from_millis(900)) {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let request = format!(
+        "POST /api/system/shutdown HTTP/1.1\r\nHost: {BACKEND_HOST}:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    let _ = stream.write_all(request.as_bytes());
+    let mut buf = [0_u8; 128];
+    let _ = stream.read(&mut buf);
+}
+
+fn wait_for_child_exit(child: &mut Child, timeout: Duration) -> std::io::Result<bool> {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if child.try_wait()?.is_some() {
+            return Ok(true);
+        }
+        sleep(Duration::from_millis(120));
+    }
+    Ok(child.try_wait()?.is_some())
+}
+
+fn force_kill_backend_tree(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let status = Command::new("taskkill")
+            .arg("/PID")
+            .arg(child.id().to_string())
+            .arg("/T")
+            .arg("/F")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        if status.as_ref().map(|code| !code.success()).unwrap_or(true) {
+            child.kill()?;
+        }
+        return Ok(());
+    }
+
+    #[cfg(not(windows))]
+    {
+        child.kill()?;
+        Ok(())
     }
 }

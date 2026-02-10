@@ -378,6 +378,7 @@ export class Orchestrator extends EventEmitter {
   }
 
   async close(): Promise<void> {
+    await this.stopAllManagedProjects();
     for (const [projectId] of this.healthIntervals.entries()) {
       this.clearHealthInterval(projectId);
     }
@@ -635,6 +636,42 @@ export class Orchestrator extends EventEmitter {
     this.healthIntervals.delete(projectId);
   }
 
+  private async stopAllManagedProjects(): Promise<void> {
+    const projects = this.store.list();
+    for (const project of projects) {
+      const shouldStop = project.status === "running" || project.status === "starting" || project.pid !== undefined;
+      if (!shouldStop) {
+        continue;
+      }
+
+      try {
+        // Reuse single-project shutdown flow so status/pid/health are updated consistently.
+        await this.stopProject(project.id);
+      } catch (error) {
+        if (project.pid) {
+          try {
+            await this.supervisor.stopPid(project.pid);
+          } catch {
+            // Best effort during global shutdown.
+          }
+        }
+        this.clearHealthInterval(project.id);
+        await this.pidStore.remove(project.id);
+        const current = this.store.get(project.id) ?? project;
+        const next: RuntimeProject = {
+          ...current,
+          status: "stopped",
+          pid: undefined,
+          stoppedAt: new Date().toISOString(),
+          healthStatus: "unknown",
+          lastError: `Failed to stop during shutdown: ${normalizeError(error)}`
+        };
+        await this.store.upsert(next);
+        this.emit("status", next);
+      }
+    }
+  }
+
   private resolveHealthPaths(project: RuntimeProject): string[] {
     const fromSpec = project.startSpec?.healthPaths;
     if (fromSpec && fromSpec.length > 0) {
@@ -672,4 +709,11 @@ export class Orchestrator extends EventEmitter {
     const first = candidates[0].startsWith("/") ? candidates[0] : `/${candidates[0]}`;
     return `http://127.0.0.1:${port}${first}`;
   }
+}
+
+function normalizeError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
 }

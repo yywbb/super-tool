@@ -4,6 +4,7 @@ import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 
 import { ActionFeedbackButton } from "@/components/action-feedback-button";
 import { FeedbackToastStack, type FeedbackToastItem, type FeedbackToastTone } from "@/components/feedback-toast-stack";
+import { useModal } from "@/components/modal-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -113,6 +114,7 @@ const TOAST_KEEP_MS = 2800;
 const TOAST_MAX = 5;
 
 export function App() {
+  const modal = useModal();
   const [workspacePath, setWorkspacePath] = useState("");
   const [scanMessage, setScanMessage] = useState<ScanMessage>(INITIAL_MESSAGE);
   const [scanHistory, setScanHistory] = useState<ScanHistoryEntry[]>([]);
@@ -494,7 +496,12 @@ export function App() {
   );
 
   const unregisterProject = useCallback(async (projectId: string, projectName: string) => {
-    const confirmed = window.confirm(`确认移除项目「${projectName}」？\n仅从工具列表移除，不会删除源码文件。`);
+    const confirmed = await modal.confirm({
+      title: "移除项目",
+      description: `确认移除项目「${projectName}」？\n仅从工具列表移除，不会删除源码文件。`,
+      confirmLabel: "移除",
+      destructive: true,
+    });
     if (!confirmed) {
       return false;
     }
@@ -569,7 +576,12 @@ export function App() {
   }, []);
 
   const clearHistory = useCallback(async () => {
-    if (!window.confirm("确认清空全部扫描历史？")) {
+    if (!(await modal.confirm({
+      title: "清空历史",
+      description: "确认清空全部扫描历史？",
+      confirmLabel: "清空",
+      destructive: true,
+    }))) {
       return false;
     }
 
@@ -618,7 +630,12 @@ export function App() {
 
   const deleteCommonCommand = useCallback(
     async (id: number, name: string) => {
-      if (!window.confirm(`确认删除常用命令「${name}」？`)) {
+      if (!(await modal.confirm({
+        title: "删除命令",
+        description: `确认删除常用命令「${name}」？`,
+        confirmLabel: "删除",
+        destructive: true,
+      }))) {
         return false;
       }
 
@@ -638,16 +655,16 @@ export function App() {
 
   const editCommonCommand = useCallback(
     async (item: CommonCommand) => {
-      const nextName = window.prompt("命令名称", item.name);
-      if (nextName === null) {
-        return false;
-      }
-      const nextCmd = window.prompt("命令内容", item.commandLine);
-      if (nextCmd === null) {
-        return false;
-      }
-      const nextDesc = window.prompt("描述（可留空）", item.description ?? "");
-      if (nextDesc === null) {
+      const result = await modal.formPrompt({
+        title: "编辑常用命令",
+        fields: [
+          { key: "name", label: "命令名称", defaultValue: item.name },
+          { key: "commandLine", label: "命令内容", defaultValue: item.commandLine },
+          { key: "description", label: "描述（可留空）", defaultValue: item.description ?? "" },
+        ],
+        confirmLabel: "保存",
+      });
+      if (result === null) {
         return false;
       }
 
@@ -655,9 +672,9 @@ export function App() {
         await requestJson<CommonCommand>(`/api/commands/${item.id}`, {
           method: "PATCH",
           body: JSON.stringify({
-            name: nextName,
-            commandLine: nextCmd,
-            description: nextDesc || null
+            name: result.name,
+            commandLine: result.commandLine,
+            description: result.description || null
           })
         });
         await refreshCommonCommands();

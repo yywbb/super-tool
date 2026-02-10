@@ -34,6 +34,19 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     });
   });
 
+  app.post("/api/system/shutdown", (_req, res) => {
+    res.json({
+      ok: true,
+      shuttingDown: true,
+      time: new Date().toISOString()
+    });
+
+    const timer = setTimeout(() => {
+      void closeServer();
+    }, 0);
+    timer.unref();
+  });
+
   app.get("/api/system/status", async (_req, res) => {
     const checkedAt = new Date().toISOString();
     const statuses = await orchestrator.refreshStatuses();
@@ -357,6 +370,7 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: "/ws" });
   const subscriptions = new Map<WebSocket, string | null>();
+  let closePromise: Promise<void> | null = null;
 
   const broadcast = (payload: object, projectId?: string): void => {
     const body = JSON.stringify(payload);
@@ -402,9 +416,12 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     server.listen(port, host, () => resolve());
   });
 
-  return {
-    orchestrator,
-    close: async () => {
+  const closeServer = async (): Promise<void> => {
+    if (closePromise) {
+      return closePromise;
+    }
+
+    closePromise = (async () => {
       await new Promise<void>((resolve, reject) => {
         wss.close((err) => {
           if (err) {
@@ -426,7 +443,14 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
       });
 
       await orchestrator.close();
-    }
+    })();
+
+    return closePromise;
+  };
+
+  return {
+    orchestrator,
+    close: closeServer
   };
 }
 
