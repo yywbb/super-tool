@@ -1,4 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Maximize2, Minimize2, Minus, X } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 
 type RuntimeStatus = "stopped" | "starting" | "running" | "error";
 type HealthStatus = "unknown" | "healthy" | "unhealthy";
@@ -54,6 +70,7 @@ interface CommonCommand {
 }
 
 const INITIAL_MESSAGE: ScanMessage = { text: "" };
+const GLOBAL_PROJECT_VALUE = "__global__";
 
 export function App() {
   const [workspacePath, setWorkspacePath] = useState("");
@@ -67,11 +84,14 @@ export function App() {
   const [projectsById, setProjectsById] = useState<Record<string, RuntimeProject>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [logText, setLogText] = useState("");
+  const [isDesktopShell, setIsDesktopShell] = useState(false);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const selectedProjectIdRef = useRef<string | null>(null);
-  const logViewRef = useRef<HTMLPreElement>(null);
+  const logViewRef = useRef<HTMLDivElement>(null);
+  const shouldStickLogBottomRef = useRef(true);
 
   const projects = useMemo(() => {
     return Object.values(projectsById).sort((a, b) => a.name.localeCompare(b.name));
@@ -83,16 +103,131 @@ export function App() {
     }
     return projectsById[selectedProjectId] ?? null;
   }, [projectsById, selectedProjectId]);
+  const runningProjectCount = useMemo(
+    () =>
+      projects.reduce((count, project) => {
+        const status = project.status ?? "stopped";
+        return status === "running" || status === "starting" ? count + 1 : count;
+      }, 0),
+    [projects]
+  );
 
   useEffect(() => {
     selectedProjectIdRef.current = selectedProjectId;
   }, [selectedProjectId]);
 
   useEffect(() => {
-    if (logViewRef.current) {
+    if (logViewRef.current && shouldStickLogBottomRef.current) {
       logViewRef.current.scrollTop = logViewRef.current.scrollHeight;
     }
   }, [logText]);
+
+  useEffect(() => {
+    if (!isTauriDesktopEnvironment()) {
+      return;
+    }
+
+    const appWindow = getCurrentWindow();
+    setIsDesktopShell(true);
+
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const syncWindowState = async () => {
+      try {
+        const maximized = await appWindow.isMaximized();
+        if (!disposed) {
+          setIsWindowMaximized(maximized);
+        }
+      } catch {
+        // Ignore window-state errors in non-desktop preview mode.
+      }
+    };
+
+    void syncWindowState();
+    void appWindow.onResized(() => {
+      void syncWindowState();
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+        return;
+      }
+      unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      if (unlisten) {
+        unlisten();
+      }
+    };
+  }, []);
+
+  const handleWindowMinimize = useCallback(async () => {
+    if (!isDesktopShell) {
+      return;
+    }
+
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      // Ignore minimize errors.
+    }
+  }, [isDesktopShell]);
+
+  const handleWindowToggleMaximize = useCallback(async () => {
+    if (!isDesktopShell) {
+      return;
+    }
+
+    try {
+      const appWindow = getCurrentWindow();
+      await appWindow.toggleMaximize();
+      setIsWindowMaximized(await appWindow.isMaximized());
+    } catch {
+      // Ignore maximize toggle errors.
+    }
+  }, [isDesktopShell]);
+
+  const handleWindowClose = useCallback(async () => {
+    if (!isDesktopShell) {
+      return;
+    }
+
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      // Ignore close errors.
+    }
+  }, [isDesktopShell]);
+
+  const handleTitlebarDoubleClick = useCallback(() => {
+    if (!isDesktopShell) {
+      return;
+    }
+
+    void handleWindowToggleMaximize();
+  }, [handleWindowToggleMaximize, isDesktopShell]);
+
+  const handleTitlebarMouseDown = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      if (!isDesktopShell || event.button !== 0) {
+        return;
+      }
+
+      void getCurrentWindow().startDragging();
+    },
+    [isDesktopShell]
+  );
+
+  const handleLogScroll = useCallback(() => {
+    const element = logViewRef.current;
+    if (!element) {
+      return;
+    }
+
+    const distanceToBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
+    shouldStickLogBottomRef.current = distanceToBottom < 56;
+  }, []);
 
   const mergeProjects = useCallback((incoming: RuntimeProject[]) => {
     if (incoming.length === 0) {
@@ -132,59 +267,71 @@ export function App() {
     }
   }, []);
 
-  const startProject = useCallback(async (projectPath: string) => {
-    try {
-      await requestJson<RuntimeProject>("/api/projects/start", {
-        method: "POST",
-        body: JSON.stringify({ path: projectPath })
-      });
-      await refreshStatuses();
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [refreshStatuses]);
+  const startProject = useCallback(
+    async (projectPath: string) => {
+      try {
+        await requestJson<RuntimeProject>("/api/projects/start", {
+          method: "POST",
+          body: JSON.stringify({ path: projectPath })
+        });
+        await refreshStatuses();
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [refreshStatuses]
+  );
 
-  const registerProject = useCallback(async (projectPath: string) => {
-    const trimmedPath = projectPath.trim();
-    if (!trimmedPath) {
-      setScanMessage({ text: "请先输入项目路径。", error: true });
-      return;
-    }
+  const registerProject = useCallback(
+    async (projectPath: string) => {
+      const trimmedPath = projectPath.trim();
+      if (!trimmedPath) {
+        setScanMessage({ text: "请先输入项目路径。", error: true });
+        return;
+      }
 
-    try {
-      const runtime = await requestJson<RuntimeProject>("/api/projects/register", {
-        method: "POST",
-        body: JSON.stringify({ path: trimmedPath })
-      });
-      mergeProjects([runtime]);
-      setScanMessage({ text: `已添加项目: ${runtime.name}` });
-      setWorkspacePath(trimmedPath);
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [mergeProjects]);
+      try {
+        const runtime = await requestJson<RuntimeProject>("/api/projects/register", {
+          method: "POST",
+          body: JSON.stringify({ path: trimmedPath })
+        });
+        mergeProjects([runtime]);
+        setScanMessage({ text: `已添加项目: ${runtime.name}` });
+        setWorkspacePath(trimmedPath);
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [mergeProjects]
+  );
 
-  const stopProject = useCallback(async (projectId: string) => {
-    try {
-      await requestJson<RuntimeProject>(`/api/projects/${projectId}/stop`, {
-        method: "POST"
-      });
-      await refreshStatuses();
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [refreshStatuses]);
+  const stopProject = useCallback(
+    async (projectId: string) => {
+      try {
+        await requestJson<RuntimeProject>(`/api/projects/${projectId}/stop`, {
+          method: "POST"
+        });
+        await refreshStatuses();
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [refreshStatuses]
+  );
 
-  const restartProject = useCallback(async (projectId: string) => {
-    try {
-      await requestJson<RuntimeProject>(`/api/projects/${projectId}/restart`, {
-        method: "POST"
-      });
-      await refreshStatuses();
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [refreshStatuses]);
+  const restartProject = useCallback(
+    async (projectId: string) => {
+      try {
+        await requestJson<RuntimeProject>(`/api/projects/${projectId}/restart`, {
+          method: "POST"
+        });
+        await refreshStatuses();
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [refreshStatuses]
+  );
 
   const unregisterProject = useCallback(async (projectId: string, projectName: string) => {
     const confirmed = window.confirm(`确认移除项目「${projectName}」？\n仅从工具列表移除，不会删除源码文件。`);
@@ -212,14 +359,17 @@ export function App() {
     }
   }, []);
 
-  const checkHealth = useCallback(async (projectId: string) => {
-    try {
-      const runtime = await requestJson<RuntimeProject>(`/api/projects/${projectId}/health`);
-      mergeProjects([runtime]);
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [mergeProjects]);
+  const checkHealth = useCallback(
+    async (projectId: string) => {
+      try {
+        const runtime = await requestJson<RuntimeProject>(`/api/projects/${projectId}/health`);
+        mergeProjects([runtime]);
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [mergeProjects]
+  );
 
   const scanWorkspace = useCallback(async () => {
     const trimmedPath = workspacePath.trim();
@@ -230,11 +380,11 @@ export function App() {
 
     setScanMessage({ text: "扫描中..." });
     try {
-      const projects = await requestJson<RuntimeProject[]>(
+      const projectResults = await requestJson<RuntimeProject[]>(
         `/api/projects/scan?path=${encodeURIComponent(trimmedPath)}&depth=4`
       );
-      mergeProjects(projects);
-      setScanMessage({ text: `找到 ${projects.length} 个可管理项目。` });
+      mergeProjects(projectResults);
+      setScanMessage({ text: `找到 ${projectResults.length} 个可管理项目。` });
       await loadScanHistory(setScanHistory);
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
@@ -296,62 +446,72 @@ export function App() {
     }
   }, [cmdDesc, cmdLine, cmdName, cmdProjectId, refreshCommonCommands]);
 
-  const deleteCommonCommand = useCallback(async (id: number, name: string) => {
-    if (!window.confirm(`确认删除常用命令「${name}」？`)) {
-      return;
-    }
+  const deleteCommonCommand = useCallback(
+    async (id: number, name: string) => {
+      if (!window.confirm(`确认删除常用命令「${name}」？`)) {
+        return;
+      }
 
-    try {
-      await requestJson<{ deleted: boolean }>(`/api/commands/${id}`, {
-        method: "DELETE"
-      });
-      await refreshCommonCommands();
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [refreshCommonCommands]);
+      try {
+        await requestJson<{ deleted: boolean }>(`/api/commands/${id}`, {
+          method: "DELETE"
+        });
+        await refreshCommonCommands();
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [refreshCommonCommands]
+  );
 
-  const editCommonCommand = useCallback(async (item: CommonCommand) => {
-    const nextName = window.prompt("命令名称", item.name);
-    if (nextName === null) {
-      return;
-    }
-    const nextCmd = window.prompt("命令内容", item.commandLine);
-    if (nextCmd === null) {
-      return;
-    }
-    const nextDesc = window.prompt("描述（可留空）", item.description ?? "");
-    if (nextDesc === null) {
-      return;
-    }
+  const editCommonCommand = useCallback(
+    async (item: CommonCommand) => {
+      const nextName = window.prompt("命令名称", item.name);
+      if (nextName === null) {
+        return;
+      }
+      const nextCmd = window.prompt("命令内容", item.commandLine);
+      if (nextCmd === null) {
+        return;
+      }
+      const nextDesc = window.prompt("描述（可留空）", item.description ?? "");
+      if (nextDesc === null) {
+        return;
+      }
 
-    try {
-      await requestJson<CommonCommand>(`/api/commands/${item.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          name: nextName,
-          commandLine: nextCmd,
-          description: nextDesc || null
-        })
-      });
-      await refreshCommonCommands();
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [refreshCommonCommands]);
+      try {
+        await requestJson<CommonCommand>(`/api/commands/${item.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: nextName,
+            commandLine: nextCmd,
+            description: nextDesc || null
+          })
+        });
+        await refreshCommonCommands();
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [refreshCommonCommands]
+  );
 
-  const markCommonCommandUsed = useCallback(async (id: number) => {
-    try {
-      await requestJson<CommonCommand>(`/api/commands/${id}/use`, {
-        method: "POST"
-      });
-      await refreshCommonCommands();
-    } catch (error) {
-      setScanMessage({ text: normalizeError(error), error: true });
-    }
-  }, [refreshCommonCommands]);
+  const markCommonCommandUsed = useCallback(
+    async (id: number) => {
+      try {
+        await requestJson<CommonCommand>(`/api/commands/${id}/use`, {
+          method: "POST"
+        });
+        await refreshCommonCommands();
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [refreshCommonCommands]
+  );
 
   const selectProject = useCallback(async (project: RuntimeProject) => {
+    shouldStickLogBottomRef.current = true;
     setSelectedProjectId(project.id);
     await loadLogs(project.id, setLogText);
     subscribeToProjectLogs(wsRef.current, project.id);
@@ -423,269 +583,486 @@ export function App() {
     : "未选择项目";
 
   return (
-    <>
-      <div className="bg-glow bg-glow-a" />
-      <div className="bg-glow bg-glow-b" />
-
-      <main className="shell">
-        <header className="topbar">
-          <div>
-            <h1>Super Tool</h1>
-            <p>Java / Vue / React 项目统一启停面板</p>
+    <div className="relative min-h-screen pb-8">
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95">
+        <div className="flex h-12 w-full items-center justify-between gap-3 px-3 md:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div
+              data-tauri-drag-region
+              className="flex min-w-0 items-center gap-2.5 pr-1"
+              onDoubleClick={handleTitlebarDoubleClick}
+              onMouseDown={handleTitlebarMouseDown}
+            >
+              <SuperToolLogo className="h-7 w-7 shrink-0" />
+              <div className="min-w-0">
+                <p className="truncate text-[13px] font-semibold tracking-tight text-slate-900">Super Tool</p>
+                <p className="truncate text-[10px] uppercase tracking-[0.12em] text-slate-500">Runtime Console</p>
+              </div>
+            </div>
+            <div
+              data-tauri-drag-region
+              className="h-8 flex-1 rounded-sm"
+              aria-hidden="true"
+              onDoubleClick={handleTitlebarDoubleClick}
+              onMouseDown={handleTitlebarMouseDown}
+            />
           </div>
-          <div className="pill-row">
-            <span className="pill">React 19 + Vite 7</span>
-            <span className="pill">WebSocket Logs</span>
+
+          <div className="flex items-center gap-1.5">
+            {!isDesktopShell ? (
+              <Badge variant="outline" className="hidden border-slate-300 bg-white text-slate-600 md:inline-flex">
+                Web Preview
+              </Badge>
+            ) : null}
+
+            {isDesktopShell ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="最小化窗口"
+                  className="titlebar-btn"
+                  onClick={() => void handleWindowMinimize()}
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={isWindowMaximized ? "还原窗口" : "最大化窗口"}
+                  className="titlebar-btn"
+                  onClick={() => void handleWindowToggleMaximize()}
+                >
+                  {isWindowMaximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label="关闭窗口"
+                  className="titlebar-btn titlebar-btn-close"
+                  onClick={() => void handleWindowClose()}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      <main className="relative z-10 mx-auto flex w-full max-w-[1320px] flex-col px-4 pt-5 md:px-8">
+        <header className="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">Super Tool</h1>
+            <p className="mt-2 text-sm text-slate-600">项目与日志优先视图</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="border-slate-300 bg-white/80">
+              总项目 {projects.length}
+            </Badge>
+            <Badge variant="outline" className="border-emerald-200 bg-emerald-50/80 text-emerald-800">
+              运行中 {runningProjectCount}
+            </Badge>
+            <Badge variant="secondary" className="border border-cyan-200/80 bg-cyan-50 text-cyan-900">
+              WebSocket Logs
+            </Badge>
           </div>
         </header>
 
-        <section className="workspace-panel">
-          <label htmlFor="workspacePath">工作区/项目路径</label>
-          <div className="workspace-actions">
-            <input
-              id="workspacePath"
-              value={workspacePath}
-              onChange={(event) => setWorkspacePath(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  void scanWorkspace();
-                }
-              }}
-              placeholder="例如: D:\\code\\workspace 或 D:\\code\\workspace\\my-app"
-            />
-            <button type="button" onClick={() => void scanWorkspace()}>扫描项目</button>
-            <button type="button" className="secondary" onClick={() => void registerProject(workspacePath)}>
-              精确添加
-            </button>
-          </div>
-          <p className="subtle" style={{ color: scanMessage.error ? "#b3261e" : "#708289" }}>
-            {scanMessage.text}
-          </p>
-          <div className="scan-history">
-            <div className="scan-history-head">
-              <div className="scan-history-title">扫描历史</div>
-              <button
-                type="button"
-                className="secondary scan-history-clear"
-                onClick={() => void clearHistory()}
-                disabled={scanHistory.length === 0}
-              >
-                清空
-              </button>
-            </div>
-            {scanHistory.length === 0 ? (
-              <p className="subtle">暂无历史记录。</p>
-            ) : (
-              <div className="scan-history-list">
-                {scanHistory.map((item) => (
-                  <div key={item.id} className="scan-history-item">
-                    <button
-                      type="button"
-                      className="scan-history-item-main"
-                      onClick={() => setWorkspacePath(item.workspacePath)}
-                    >
-                      <span>{item.workspacePath}</span>
-                      <span>{new Date(item.scannedAt).toLocaleString()} | depth {item.depth} | {item.foundCount} 项</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="scan-history-item-delete"
-                      onClick={() => void deleteHistoryItem(item.id)}
-                    >
-                      删除
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        <Card className="order-2 mb-4 border-slate-200/80 bg-white/65 shadow-md backdrop-blur-sm">
+          <CardHeader className="pb-4">
+            <CardTitle className="text-base text-slate-700">辅助功能区</CardTitle>
+            <CardDescription className="text-slate-500">扫描目录、历史记录和命令维护（次要）。</CardDescription>
+          </CardHeader>
 
-          <div className="common-commands">
-            <div className="scan-history-title">常用命令维护</div>
-            <div className="common-command-form">
-              <input
-                value={cmdName}
-                onChange={(event) => setCmdName(event.target.value)}
-                placeholder="命令名称，例如：后端编译"
+          <CardContent className="space-y-4 opacity-95">
+            <div className="grid gap-2 md:grid-cols-[minmax(320px,1fr)_130px_130px]">
+              <Input
+                id="workspacePath"
+                value={workspacePath}
+                onChange={(event) => setWorkspacePath(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    void scanWorkspace();
+                  }
+                }}
+                placeholder="输入工作区或项目路径，例如: D:\\code\\workspace\\my-app"
               />
-              <input
-                value={cmdLine}
-                onChange={(event) => setCmdLine(event.target.value)}
-                placeholder="命令内容，例如：mvn clean package -DskipTests"
-              />
-              <input
-                value={cmdDesc}
-                onChange={(event) => setCmdDesc(event.target.value)}
-                placeholder="描述（可选）"
-              />
-              <select value={cmdProjectId} onChange={(event) => setCmdProjectId(event.target.value)}>
-                <option value="">绑定项目：全局</option>
-                {projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name} ({project.id})
-                  </option>
-                ))}
-              </select>
-              <button type="button" onClick={() => void addCommonCommand()}>添加命令</button>
+              <Button type="button" onClick={() => void scanWorkspace()}>
+                扫描
+              </Button>
+              <Button type="button" variant="secondary" onClick={() => void registerProject(workspacePath)}>
+                添加
+              </Button>
             </div>
 
-            {commonCommands.length === 0 ? (
-              <p className="subtle">暂无常用命令。</p>
-            ) : (
-              <div className="common-command-list">
-                {commonCommands.map((item) => (
-                  <div key={item.id} className="common-command-item">
-                    <div>
-                      <div className="common-command-title">{item.name}</div>
-                      <div className="project-path">{item.commandLine}</div>
-                      <div className="project-path">
-                        绑定: {item.projectId ? (projectsById[item.projectId]?.name ?? item.projectId) : "全局"} |
-                        {" "}使用次数: {item.useCount} |
-                        {" "}最近更新: {new Date(item.updatedAt).toLocaleString()}
-                      </div>
-                      {item.description ? (
-                        <div className="project-path">{item.description}</div>
-                      ) : null}
-                    </div>
-                    <div className="common-command-actions">
-                      <button type="button" className="secondary" onClick={() => void markCommonCommandUsed(item.id)}>已用</button>
-                      <button type="button" className="secondary" onClick={() => void editCommonCommand(item)}>编辑</button>
-                      <button type="button" className="btn-remove" onClick={() => void deleteCommonCommand(item.id, item.name)}>删除</button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
+            <p className={cn("text-sm", scanMessage.error ? "text-red-700" : "text-slate-600")}>
+              {scanMessage.text || "输入路径后可直接扫描或添加。"}
+            </p>
 
-        <section className="layout">
-          <article className="card">
-            <div className="card-title-row">
-              <h2>项目列表</h2>
-              <button type="button" className="secondary" onClick={() => void refreshStatuses()}>
-                刷新状态
-              </button>
-            </div>
+            <details className="rounded-lg border border-slate-200/90 bg-white/70 px-3 py-2">
+              <summary className="cursor-pointer list-none text-sm font-medium text-slate-700">
+                <span className="inline-flex items-center gap-2">
+                  扫描历史
+                  <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
+                    {scanHistory.length}
+                  </Badge>
+                </span>
+              </summary>
 
-            <div className="project-list">
-              {projects.length === 0 ? (
-                <p className="subtle">还没有项目。先输入工作区路径并扫描。</p>
-              ) : (
-                projects.map((project) => {
-                  const status = project.status ?? "stopped";
-                  const healthStatus = project.healthStatus ?? "unknown";
-                  const isRunning = status === "running" || status === "starting";
-                  const desiredPort = project.desiredPort ? String(project.desiredPort) : "--";
-                  const adjusted = project.portAutoAdjusted
-                    ? ` (自动避让 ${desiredPort} -> ${project.port ?? "--"})`
-                    : "";
+              <div className="mt-3 space-y-3">
+                <div className="flex items-center justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void clearHistory()}
+                    disabled={scanHistory.length === 0}
+                  >
+                    清空
+                  </Button>
+                </div>
 
-                  return (
-                    <section
-                      key={project.id}
-                      className={`project-item ${project.id === selectedProjectId ? "active" : ""}`}
-                      onClick={() => void selectProject(project)}
-                    >
-                      <div className="project-meta">
-                        <div>
-                          <div className="project-name">{project.name}</div>
-                          <div className="project-path">{project.path}</div>
+                {scanHistory.length === 0 ? (
+                  <p className="text-sm text-slate-500">暂无历史记录。</p>
+                ) : (
+                  <ScrollArea className="h-[184px] rounded-md border border-slate-200/80 bg-white/80 p-2">
+                    <div className="space-y-2">
+                      {scanHistory.map((item) => (
+                        <div key={item.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="h-auto justify-between gap-3 px-3 py-2 text-left"
+                            onClick={() => setWorkspacePath(item.workspacePath)}
+                          >
+                            <span className="break-all text-xs text-slate-700">{item.workspacePath}</span>
+                            <span className="shrink-0 text-[11px] text-slate-500">
+                              {new Date(item.scannedAt).toLocaleString()} | depth {item.depth} | {item.foundCount} 项
+                            </span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            className="h-10"
+                            onClick={() => void deleteHistoryItem(item.id)}
+                          >
+                            删除
+                          </Button>
                         </div>
-                        <span className={`status ${status}`}>{status}</span>
-                      </div>
-                      <div className="project-path">
-                        类型: {project.type} | 端口: {project.port ? `:${project.port}` : "--"}
-                        {adjusted}
-                      </div>
-                      <div className="project-path">
-                        健康: <span className={`health ${healthStatus}`}>{healthStatus}</span>
-                      </div>
-                      <div className="project-path health-url">
-                        URL:
-                        {" "}
-                        {project.healthCheckUrl ? (
-                          <a href={project.healthCheckUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
-                            {project.healthCheckUrl}
-                          </a>
-                        ) : (
-                          "--"
-                        )}
-                      </div>
-                      <div className="project-actions">
-                        <button
-                          type="button"
-                          className="btn-start"
-                          disabled={isRunning}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void startProject(project.path);
-                          }}
-                        >
-                          启动
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-stop"
-                          disabled={!isRunning}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void stopProject(project.id);
-                          }}
-                        >
-                          停止
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-restart"
-                          disabled={!isRunning}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void restartProject(project.id);
-                          }}
-                        >
-                          重启
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-health secondary"
-                          disabled={!project.port}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void checkHealth(project.id);
-                          }}
-                        >
-                          探活
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-remove"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void unregisterProject(project.id, project.name);
-                          }}
-                        >
-                          移除
-                        </button>
-                      </div>
-                    </section>
-                  );
-                })
-              )}
-            </div>
-          </article>
+                      ))}
+                    </div>
+                  </ScrollArea>
+                )}
+              </div>
+            </details>
 
-          <article className="card">
-            <div className="card-title-row">
-              <h2>实时日志</h2>
-              <span className="subtle">{currentProjectLabel}</span>
-            </div>
-            <pre ref={logViewRef} className="log-view">{logText}</pre>
-          </article>
+            <details className="rounded-lg border border-slate-200/90 bg-white/70 px-3 py-2">
+              <summary className="cursor-pointer list-none text-sm font-medium text-slate-700">
+                <span className="inline-flex items-center gap-2">
+                  常用命令维护
+                  <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
+                    {commonCommands.length}
+                  </Badge>
+                </span>
+              </summary>
+
+              <div className="mt-3 space-y-3">
+                <div className="grid gap-2 xl:grid-cols-[minmax(180px,1fr)_minmax(280px,1.6fr)_minmax(180px,1fr)_minmax(180px,1fr)_auto]">
+                  <Input
+                    value={cmdName}
+                    onChange={(event) => setCmdName(event.target.value)}
+                    placeholder="命令名称，例如：后端编译"
+                  />
+                  <Input
+                    value={cmdLine}
+                    onChange={(event) => setCmdLine(event.target.value)}
+                    placeholder="命令内容，例如：mvn clean package -DskipTests"
+                  />
+                  <Input
+                    value={cmdDesc}
+                    onChange={(event) => setCmdDesc(event.target.value)}
+                    placeholder="描述（可选）"
+                  />
+                  <Select
+                    value={cmdProjectId || GLOBAL_PROJECT_VALUE}
+                    onValueChange={(value) => setCmdProjectId(value === GLOBAL_PROJECT_VALUE ? "" : value)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="绑定项目：全局" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={GLOBAL_PROJECT_VALUE}>绑定项目：全局</SelectItem>
+                      {projects.map((project) => (
+                        <SelectItem key={project.id} value={project.id}>
+                          {project.name} ({project.id})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button type="button" onClick={() => void addCommonCommand()}>
+                    添加命令
+                  </Button>
+                </div>
+
+                {commonCommands.length === 0 ? (
+                  <p className="text-sm text-slate-500">暂无常用命令。</p>
+                ) : (
+                  <ScrollArea className="h-[220px] rounded-md border border-slate-200/80 bg-white/80 p-2">
+                    <div className="space-y-2">
+                      {commonCommands.map((item) => (
+                        <article
+                          key={item.id}
+                          className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 lg:flex-row lg:items-start lg:justify-between"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-sm font-semibold text-slate-800">{item.name}</p>
+                            <p className="break-all text-xs text-slate-700">{item.commandLine}</p>
+                            <p className="text-xs text-slate-500">
+                              绑定: {item.projectId ? projectsById[item.projectId]?.name ?? item.projectId : "全局"} | 使用次数:{" "}
+                              {item.useCount} | 最近更新: {new Date(item.updatedAt).toLocaleString()}
+                            </p>
+                            {item.description ? <p className="text-xs text-slate-600">{item.description}</p> : null}
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => void markCommonCommandUsed(item.id)}
+                            >
+                              已用
+                            </Button>
+                            <Button type="button" size="sm" variant="secondary" onClick={() => void editCommonCommand(item)}>
+                              编辑
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              onClick={() => void deleteCommonCommand(item.id, item.name)}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </ScrollArea>
+                )}
+              </div>
+            </details>
+          </CardContent>
+        </Card>
+
+        <section className="order-1 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
+          <Card className="border-white/80 bg-white/85 shadow-xl backdrop-blur-md">
+            <CardHeader className="flex flex-row items-start justify-between gap-3 pb-4">
+              <div>
+                <CardTitle className="text-base">项目列表</CardTitle>
+                <CardDescription>核心控制区，选择项目后右侧同步展示实时日志。</CardDescription>
+              </div>
+              <Button type="button" size="sm" variant="secondary" onClick={() => void refreshStatuses()}>
+                刷新状态
+              </Button>
+            </CardHeader>
+
+            <CardContent>
+              {projects.length === 0 ? (
+                <p className="text-sm text-slate-500">还没有项目。先输入工作区路径并扫描。</p>
+              ) : (
+                <ScrollArea className="h-[67vh] min-h-[400px] rounded-md border border-slate-200/80 bg-white/70 p-2">
+                  <div className="space-y-2">
+                    {projects.map((project) => {
+                      const status = project.status ?? "stopped";
+                      const healthStatus = project.healthStatus ?? "unknown";
+                      const isRunning = status === "running" || status === "starting";
+                      const desiredPort = project.desiredPort ? String(project.desiredPort) : "--";
+                      const displayedPort = project.port ?? project.desiredPort;
+                      const adjusted = project.portAutoAdjusted
+                        ? ` (自动避让 ${desiredPort} -> ${project.port ?? "--"})`
+                        : "";
+
+                      return (
+                        <article
+                          key={project.id}
+                          className={cn(
+                            "cursor-pointer rounded-lg border bg-white p-3 transition-colors hover:bg-slate-50",
+                            project.id === selectedProjectId ? "border-emerald-300 ring-2 ring-emerald-200" : "border-slate-200"
+                          )}
+                          onClick={() => void selectProject(project)}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-slate-900">{project.name}</p>
+                              <p className="mt-1 break-all text-xs text-slate-600">{project.path}</p>
+                            </div>
+                            <Badge className={cn("shrink-0", runtimeStatusBadgeClass(status))}>{status}</Badge>
+                          </div>
+
+                          <p className="mt-2 text-xs text-slate-600">
+                            类型: {project.type} | 端口: {displayedPort ? `:${displayedPort}` : "--"}
+                            {adjusted}
+                          </p>
+
+                          <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                            健康:
+                            <Badge className={healthBadgeClass(healthStatus)}>{healthStatus}</Badge>
+                          </p>
+
+                          <p className="mt-1 break-all text-xs text-slate-600">
+                            URL:{" "}
+                            {project.healthCheckUrl ? (
+                              <a
+                                href={project.healthCheckUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-cyan-700 underline-offset-2 hover:underline"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                {project.healthCheckUrl}
+                              </a>
+                            ) : (
+                              "--"
+                            )}
+                          </p>
+
+                          <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isRunning}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void startProject(project.path);
+                              }}
+                            >
+                              启动
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={!isRunning}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void stopProject(project.id);
+                              }}
+                            >
+                              停止
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              disabled={!isRunning}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void restartProject(project.id);
+                              }}
+                            >
+                              重启
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={!project.port}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void checkHealth(project.id);
+                              }}
+                            >
+                              探活
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              className="lg:col-span-2"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void unregisterProject(project.id, project.name);
+                              }}
+                            >
+                              移除
+                            </Button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </ScrollArea>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="border-emerald-100/90 bg-white/88 shadow-xl ring-1 ring-emerald-100/70 backdrop-blur-md">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base">实时日志（主视图）</CardTitle>
+              <CardDescription className="truncate">{currentProjectLabel}</CardDescription>
+            </CardHeader>
+
+            <CardContent>
+              <div
+                ref={logViewRef}
+                onScroll={handleLogScroll}
+                className="app-scrollbar h-[67vh] min-h-[400px] overflow-auto rounded-xl border border-slate-700 bg-slate-950 p-3"
+              >
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-emerald-100">
+                  {logText || "暂无日志输出，先选择一个项目。"}
+                </pre>
+              </div>
+            </CardContent>
+          </Card>
         </section>
       </main>
-    </>
+    </div>
   );
+}
+
+function SuperToolLogo({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 64 64" className={className} aria-hidden="true" focusable="false">
+      <rect x="8" y="8" width="48" height="48" rx="13" fill="none" stroke="currentColor" strokeWidth="4.5" />
+      <path
+        d="M23 23h18a6 6 0 1 1 0 12H31a6 6 0 1 0 0 12h10"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="4.5"
+      />
+    </svg>
+  );
+}
+
+function isTauriDesktopEnvironment(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function runtimeStatusBadgeClass(status: RuntimeStatus): string {
+  switch (status) {
+    case "running":
+      return "border border-emerald-300 bg-emerald-50 text-emerald-700";
+    case "starting":
+      return "border border-amber-300 bg-amber-50 text-amber-700";
+    case "error":
+      return "border border-red-300 bg-red-50 text-red-700";
+    default:
+      return "border border-slate-300 bg-slate-100 text-slate-700";
+  }
+}
+
+function healthBadgeClass(status: HealthStatus): string {
+  switch (status) {
+    case "healthy":
+      return "border border-emerald-300 bg-emerald-50 text-emerald-700";
+    case "unhealthy":
+      return "border border-red-300 bg-red-50 text-red-700";
+    default:
+      return "border border-slate-300 bg-slate-100 text-slate-700";
+  }
 }
 
 function subscribeToProjectLogs(socket: WebSocket | null, projectId: string): void {
@@ -693,10 +1070,12 @@ function subscribeToProjectLogs(socket: WebSocket | null, projectId: string): vo
     return;
   }
 
-  socket.send(JSON.stringify({
-    type: "subscribe",
-    projectId
-  }));
+  socket.send(
+    JSON.stringify({
+      type: "subscribe",
+      projectId
+    })
+  );
 }
 
 async function loadLogs(projectId: string, setLogText: (value: string) => void): Promise<void> {

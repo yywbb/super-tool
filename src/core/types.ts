@@ -14,6 +14,7 @@ export interface ProjectInfo {
   type: ProjectType;
   packageManager?: PackageManager;
   script?: string;
+  desiredPort?: number;
 }
 
 export interface ScanHistoryEntry {

@@ -1,0 +1,83 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 151 35% 96%;
+    --foreground: 197 39% 10%;
+    --card: 0 0% 100%;
+    --card-foreground: 197 39% 10%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 197 39% 10%;
+    --primary: 172 66% 24%;
+    --primary-foreground: 0 0% 98%;
+    --secondary: 170 30% 94%;
+    --secondary-foreground: 191 51% 22%;
+    --muted: 193 20% 90%;
+    --muted-foreground: 199 12% 42%;
+    --accent: 171 37% 92%;
+    --accent-foreground: 191 51% 22%;
+    --destructive: 3 70% 43%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 190 20% 84%;
+    --input: 190 20% 84%;
+    --ring: 171 50% 42%;
+    --radius: 0.85rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: "Space Grotesk", "Segoe UI", sans-serif;
+    background-image:
+      radial-gradient(circle at 88% -12%, hsl(25 88% 79% / 0.34), transparent 36%),
+      radial-gradient(circle at 0% 100%, hsl(165 48% 70% / 0.46), transparent 40%),
+      linear-gradient(140deg, hsl(var(--background)) 0%, hsl(180 35% 95%) 46%, hsl(34 70% 95%) 100%);
+  }
+}
+
+@layer components {
+  .titlebar-btn {
+    @apply inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded border border-transparent bg-transparent text-slate-600 transition-colors duration-150 hover:border-slate-200 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400;
+  }
+
+  .titlebar-btn-close {
+    @apply hover:border-red-200 hover:bg-red-50 hover:text-red-700;
+  }
+
+  .app-scrollbar {
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(100 116 139 / 0.8) transparent;
+  }
+
+  .app-scrollbar::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .app-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .app-scrollbar::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: padding-box;
+    background-color: rgb(100 116 139 / 0.72);
+  }
+
+  .app-scrollbar::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(71 85 105 / 0.85);
+  }
+}

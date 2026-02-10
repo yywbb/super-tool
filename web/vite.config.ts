@@ -7,6 +7,11 @@ const webRoot = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   root: webRoot,
   plugins: [react()],
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url))
+    }
+  },
   server: {
     port: 5174,
     proxy: {

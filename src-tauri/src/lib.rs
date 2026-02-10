@@ -44,6 +44,7 @@ pub fn run() {
                 tauri::WebviewUrl::External(backend_url.parse().map_err(std::io::Error::other)?),
             )
             .title("Super Tool Desktop")
+            .decorations(false)
             .inner_size(1280.0, 840.0)
             .min_inner_size(1080.0, 680.0)
             .resizable(true)

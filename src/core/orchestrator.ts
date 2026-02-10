@@ -8,7 +8,7 @@ import { ProcessSupervisor } from "./process-supervisor.js";
 import { ProjectDetector } from "./project-detector.js";
 import { runPreflightChecks } from "./preflight.js";
 import { StateStore } from "./state-store.js";
-import { CommonCommand, LogEvent, RuntimeProject, ScanHistoryEntry, StartSpec, StatusEvent } from "./types.js";
+import { CommonCommand, LogEvent, ProjectInfo, RuntimeProject, ScanHistoryEntry, StartSpec, StatusEvent } from "./types.js";
 import { normalizeProjectPath } from "./utils.js";
 
 const HEALTH_POLL_MS = 10000;
@@ -58,8 +58,11 @@ export class Orchestrator extends EventEmitter {
   async scanProjects(rootPath: string, maxDepth = 3) {
     const absoluteRoot = normalizeProjectPath(rootPath);
     const projects = await this.detector.scanProjects(absoluteRoot, maxDepth);
-    await this.store.saveScanHistory(absoluteRoot, maxDepth, projects);
-    return projects;
+    const enriched = await Promise.all(
+      projects.map(async (project) => this.enrichProjectWithDesiredPort(project))
+    );
+    await this.store.saveScanHistory(absoluteRoot, maxDepth, enriched);
+    return enriched;
   }
 
   listStatuses(): RuntimeProject[] {
@@ -169,6 +172,7 @@ export class Orchestrator extends EventEmitter {
 
     const runtime: RuntimeProject = {
       ...detected,
+      desiredPort: await this.resolveDesiredPort(detected),
       status: "stopped",
       healthStatus: "unknown",
       stoppedAt: new Date().toISOString()
@@ -423,6 +427,28 @@ export class Orchestrator extends EventEmitter {
       selectedPort: resolved.selectedPort,
       autoAdjusted: resolved.autoAdjusted
     };
+  }
+
+  private async enrichProjectWithDesiredPort(project: ProjectInfo): Promise<ProjectInfo> {
+    const desiredPort = await this.resolveDesiredPort(project);
+    if (!desiredPort) {
+      return project;
+    }
+
+    return {
+      ...project,
+      desiredPort
+    };
+  }
+
+  private async resolveDesiredPort(project: ProjectInfo): Promise<number | undefined> {
+    try {
+      const adapter = this.adapters.resolve(project);
+      const startSpec = await adapter.buildStartSpec(project);
+      return startSpec.portConfig?.preferredPort;
+    } catch {
+      return undefined;
+    }
   }
 
   private ensureHealthInterval(projectId: string): void {
