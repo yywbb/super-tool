@@ -74,7 +74,7 @@ export class NodeAdapter implements ProjectAdapter {
     type: "vue" | "react",
     manager: "npm" | "pnpm" | "yarn",
     scriptCommand: string,
-    detectedPort: { port?: number; source?: string }
+    detectedPort: { port?: number; host?: string; source?: string }
   ): StartSpec["portConfig"] {
     const preferredPort = detectedPort.port ?? (type === "vue" ? 5173 : 3000);
     const normalized = scriptCommand.toLowerCase();
@@ -93,6 +93,7 @@ export class NodeAdapter implements ProjectAdapter {
 
     return {
       preferredPort,
+      preferredHost: detectedPort.host,
       envKeys: ["PORT"],
       argTemplate
     };

@@ -51,6 +51,7 @@ export interface StartSpec {
 
 export interface PortConfig {
   preferredPort: number;
+  preferredHost?: string;
   envKeys?: string[];
   argTemplate?: string[];
 }

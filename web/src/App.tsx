@@ -832,10 +832,10 @@ export function App() {
 
       <CustomScrollbar className="relative z-10 flex-1">
         <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 pb-8 pt-5 md:px-8">
-          <header className="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+          <header className="mb-2 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
             <div>
               <h1 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">Super Tool</h1>
-              <p className="mt-2 text-sm text-slate-600">项目与日志优先视图</p>
+              <p className="mt-1 text-sm text-slate-600">项目与日志优先视图</p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -851,344 +851,94 @@ export function App() {
             </div>
           </header>
 
-          <Card className="mb-4 border-slate-200/80 bg-white/68 shadow-md backdrop-blur-sm">
-            <CardHeader className="pb-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="text-base text-slate-700">当前系统状态</CardTitle>
-                  <CardDescription className="text-slate-500">主机资源、服务运行状态和公网 IP。</CardDescription>
-                </div>
-                <ActionFeedbackButton
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  loadingLabel="刷新中..."
-                  successLabel="已刷新"
-                  errorLabel="刷新失败"
-                  onAction={async () => {
-                    await refreshSystemStatus();
-                  }}
-                >
-                  刷新状态
-                </ActionFeedbackButton>
+          <details className="mb-4 rounded-lg border border-slate-200/70 bg-white/60 px-3 py-2 backdrop-blur-sm">
+            <summary className="flex cursor-pointer list-none items-center gap-3">
+              <span className="shrink-0 text-xs font-medium text-slate-500">系统</span>
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                {systemStatus ? (
+                  <>
+                    <Badge variant="outline" className="border-slate-200 bg-white/80 text-[11px] text-slate-600">
+                      {systemStatus.hostname}
+                    </Badge>
+                    <Badge variant="outline" className="border-slate-200 bg-white/80 text-[11px] text-slate-600">
+                      {systemStatus.platform}/{systemStatus.arch}
+                    </Badge>
+                    <Badge variant="outline" className="border-slate-200 bg-white/80 text-[11px] text-slate-600">
+                      CPU {systemStatus.cpuCount}
+                    </Badge>
+                    <Badge variant="outline" className="border-slate-200 bg-white/80 text-[11px] text-slate-600">
+                      内存 {systemStatus.memory.usagePercent}%
+                    </Badge>
+                    <Badge variant="outline" className="border-emerald-200 bg-emerald-50/80 text-[11px] text-emerald-700">
+                      运行 {systemStatus.projects.running}/{systemStatus.projects.total}
+                    </Badge>
+                    {systemStatus.projects.error > 0 ? (
+                      <Badge variant="outline" className="border-red-200 bg-red-50/80 text-[11px] text-red-700">
+                        异常 {systemStatus.projects.error}
+                      </Badge>
+                    ) : null}
+                    <Badge variant="outline" className="border-slate-200 bg-white/80 text-[11px] text-slate-500">
+                      IP {systemStatus.publicIp.ip ?? "--"}
+                    </Badge>
+                  </>
+                ) : (
+                  <span className="text-[11px] text-slate-400">加载中...</span>
+                )}
               </div>
-            </CardHeader>
+              <ActionFeedbackButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 shrink-0 px-1.5 text-[11px]"
+                loadingLabel="..."
+                successLabel="OK"
+                errorLabel="失败"
+                onAction={async (event) => {
+                  event.stopPropagation();
+                  await refreshSystemStatus();
+                }}
+              >
+                刷新
+              </ActionFeedbackButton>
+            </summary>
 
-            <CardContent className="space-y-3">
-              {systemStatusError ? <p className="text-sm text-red-700">{systemStatusError}</p> : null}
+            <div className="mt-2 space-y-2 border-t border-slate-200/60 pt-2">
+              {systemStatusError ? <p className="text-xs text-red-700">{systemStatusError}</p> : null}
 
-              {!systemStatus ? (
-                <p className="text-sm text-slate-500">系统状态加载中...</p>
-              ) : (
+              {systemStatus ? (
                 <>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="outline" className="border-slate-300 bg-white/85 text-slate-700">
-                      主机 {systemStatus.hostname}
-                    </Badge>
-                    <Badge variant="outline" className="border-slate-300 bg-white/85 text-slate-700">
-                      平台 {systemStatus.platform}/{systemStatus.arch}
-                    </Badge>
-                    <Badge variant="outline" className="border-slate-300 bg-white/85 text-slate-700">
-                      CPU {systemStatus.cpuCount} 核
-                    </Badge>
-                    <Badge variant="outline" className="border-emerald-200 bg-emerald-50/80 text-emerald-800">
-                      运行中 {systemStatus.projects.running}
-                    </Badge>
-                    <Badge variant="outline" className="border-amber-200 bg-amber-50/80 text-amber-800">
-                      启动中 {systemStatus.projects.starting}
-                    </Badge>
-                    <Badge variant="outline" className="border-red-200 bg-red-50/80 text-red-800">
-                      异常 {systemStatus.projects.error}
-                    </Badge>
-                  </div>
-
                   <div className="grid gap-2 lg:grid-cols-2">
-                    <div className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-sm text-slate-700">
-                      <p className="font-medium text-slate-800">公网 IP</p>
-                      <p className="mt-1 break-all">
-                        {systemStatus.publicIp.ip ? systemStatus.publicIp.ip : "--"}
-                        {systemStatus.publicIp.source ? ` (${systemStatus.publicIp.source})` : ""}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500">
+                    <div className="rounded border border-slate-200 bg-white/80 px-2.5 py-1.5 text-xs text-slate-700">
+                      <span className="font-medium text-slate-800">公网 IP </span>
+                      {systemStatus.publicIp.ip ?? "--"}
+                      {systemStatus.publicIp.source ? ` (${systemStatus.publicIp.source})` : ""}
+                      <span className="ml-2 text-slate-400">
                         {systemStatus.publicIp.error
-                          ? `获取失败: ${systemStatus.publicIp.error}`
-                          : `更新时间: ${new Date(systemStatus.publicIp.fetchedAt ?? systemStatus.checkedAt).toLocaleString()}`}
-                      </p>
+                          ? `获取失败`
+                          : new Date(systemStatus.publicIp.fetchedAt ?? systemStatus.checkedAt).toLocaleString()}
+                      </span>
                     </div>
-
-                    <div className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-sm text-slate-700">
-                      <p className="font-medium text-slate-800">内存占用</p>
-                      <p className="mt-1">
-                        {formatBytes(systemStatus.memory.usedBytes)} / {formatBytes(systemStatus.memory.totalBytes)} (
-                        {systemStatus.memory.usagePercent}%)
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        RSS {formatBytes(systemStatus.memory.rssBytes)} | Heap {formatBytes(systemStatus.memory.heapUsedBytes)} /{" "}
-                        {formatBytes(systemStatus.memory.heapTotalBytes)}
-                      </p>
+                    <div className="rounded border border-slate-200 bg-white/80 px-2.5 py-1.5 text-xs text-slate-700">
+                      <span className="font-medium text-slate-800">内存 </span>
+                      {formatBytes(systemStatus.memory.usedBytes)} / {formatBytes(systemStatus.memory.totalBytes)} ({systemStatus.memory.usagePercent}%)
+                      <span className="ml-2 text-slate-400">
+                        RSS {formatBytes(systemStatus.memory.rssBytes)} | Heap {formatBytes(systemStatus.memory.heapUsedBytes)}
+                      </span>
                     </div>
                   </div>
-
-                  <div className="grid gap-2 lg:grid-cols-3">
-                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600">
-                      Node: {systemStatus.nodeVersion}
-                    </p>
-                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600">
-                      进程运行: {formatDuration(systemStatus.processUptimeSec)}
-                    </p>
-                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600">
-                      负载(1/5/15): {systemStatus.loadAverage.join(" / ")}
-                    </p>
+                  <div className="flex flex-wrap gap-2 text-[11px] text-slate-500">
+                    <span>Node {systemStatus.nodeVersion}</span>
+                    <span>|</span>
+                    <span>运行 {formatDuration(systemStatus.processUptimeSec)}</span>
+                    <span>|</span>
+                    <span>负载 {systemStatus.loadAverage.join(" / ")}</span>
                   </div>
                 </>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="order-2 mb-4 border-slate-200/80 bg-white/65 shadow-md backdrop-blur-sm">
-          <CardHeader className="pb-4">
-            <CardTitle className="text-base text-slate-700">辅助功能区</CardTitle>
-            <CardDescription className="text-slate-500">扫描目录、历史记录和命令维护（次要）。</CardDescription>
-          </CardHeader>
-
-          <CardContent className="space-y-4 opacity-95">
-            <div className="grid gap-2 md:grid-cols-[minmax(320px,1fr)_130px_130px]">
-              <Input
-                id="workspacePath"
-                value={workspacePath}
-                onChange={(event) => setWorkspacePath(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    void scanWorkspace().catch(() => undefined);
-                  }
-                }}
-                placeholder="输入工作区或项目路径，例如: D:\\code\\workspace\\my-app"
-              />
-              <ActionFeedbackButton
-                type="button"
-                loadingLabel="扫描中..."
-                successLabel="扫描完成"
-                errorLabel="扫描失败"
-                onAction={async () => {
-                  await scanWorkspace();
-                }}
-              >
-                扫描
-              </ActionFeedbackButton>
-              <ActionFeedbackButton
-                type="button"
-                variant="secondary"
-                loadingLabel="添加中..."
-                successLabel="已添加"
-                errorLabel="添加失败"
-                onAction={async () => {
-                  await registerProject(workspacePath);
-                }}
-              >
-                添加
-              </ActionFeedbackButton>
+              ) : null}
             </div>
+          </details>
 
-            <p className={cn("text-sm", scanMessage.error ? "text-red-700" : "text-slate-600")}>
-              {scanMessage.text || "输入路径后可直接扫描或添加。"}
-            </p>
-
-            <details className="rounded-lg border border-slate-200/90 bg-white/70 px-3 py-2">
-              <summary className="cursor-pointer list-none text-sm font-medium text-slate-700">
-                <span className="inline-flex items-center gap-2">
-                  扫描历史
-                  <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
-                    {scanHistory.length}
-                  </Badge>
-                </span>
-              </summary>
-
-              <div className="mt-3 space-y-3">
-                <div className="flex items-center justify-end">
-                  <ActionFeedbackButton
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={scanHistory.length === 0}
-                    loadingLabel="清空中..."
-                    successLabel="已清空"
-                    errorLabel="清空失败"
-                    onAction={async () => {
-                      return clearHistory();
-                    }}
-                  >
-                    清空
-                  </ActionFeedbackButton>
-                </div>
-
-                {scanHistory.length === 0 ? (
-                  <p className="text-sm text-slate-500">暂无历史记录。</p>
-                ) : (
-                  <ScrollArea className="h-[184px] rounded-md border border-slate-200/80 bg-white/80 p-2">
-                    <div className="space-y-2">
-                      {scanHistory.map((item) => (
-                        <div key={item.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            className="h-auto justify-between gap-3 px-3 py-2 text-left"
-                            onClick={() => setWorkspacePath(item.workspacePath)}
-                          >
-                            <span className="break-all text-xs text-slate-700">{item.workspacePath}</span>
-                            <span className="shrink-0 text-[11px] text-slate-500">
-                              {new Date(item.scannedAt).toLocaleString()} | depth {item.depth} | {item.foundCount} 项
-                            </span>
-                          </Button>
-                          <ActionFeedbackButton
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            className="h-10"
-                            loadingLabel="删除中..."
-                            successLabel="已删除"
-                            errorLabel="删除失败"
-                            onAction={async () => {
-                              await deleteHistoryItem(item.id);
-                            }}
-                          >
-                            删除
-                          </ActionFeedbackButton>
-                        </div>
-                      ))}
-                    </div>
-                  </ScrollArea>
-                )}
-              </div>
-            </details>
-
-            <details className="rounded-lg border border-slate-200/90 bg-white/70 px-3 py-2">
-              <summary className="cursor-pointer list-none text-sm font-medium text-slate-700">
-                <span className="inline-flex items-center gap-2">
-                  常用命令维护
-                  <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
-                    {commonCommands.length}
-                  </Badge>
-                </span>
-              </summary>
-
-              <div className="mt-3 space-y-3">
-                <div className="grid gap-2 xl:grid-cols-[minmax(180px,1fr)_minmax(280px,1.6fr)_minmax(180px,1fr)_minmax(180px,1fr)_auto]">
-                  <Input
-                    value={cmdName}
-                    onChange={(event) => setCmdName(event.target.value)}
-                    placeholder="命令名称，例如：后端编译"
-                  />
-                  <Input
-                    value={cmdLine}
-                    onChange={(event) => setCmdLine(event.target.value)}
-                    placeholder="命令内容，例如：mvn clean package -DskipTests"
-                  />
-                  <Input
-                    value={cmdDesc}
-                    onChange={(event) => setCmdDesc(event.target.value)}
-                    placeholder="描述（可选）"
-                  />
-                  <Select
-                    value={cmdProjectId || GLOBAL_PROJECT_VALUE}
-                    onValueChange={(value) => setCmdProjectId(value === GLOBAL_PROJECT_VALUE ? "" : value)}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="绑定项目：全局" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={GLOBAL_PROJECT_VALUE}>绑定项目：全局</SelectItem>
-                      {projects.map((project) => (
-                        <SelectItem key={project.id} value={project.id}>
-                          {project.name} ({project.id})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <ActionFeedbackButton
-                    type="button"
-                    loadingLabel="提交中..."
-                    successLabel="已添加"
-                    errorLabel="提交失败"
-                    onAction={async () => {
-                      await addCommonCommand();
-                    }}
-                  >
-                    添加命令
-                  </ActionFeedbackButton>
-                </div>
-
-                {commonCommands.length === 0 ? (
-                  <p className="text-sm text-slate-500">暂无常用命令。</p>
-                ) : (
-                  <ScrollArea className="h-[220px] rounded-md border border-slate-200/80 bg-white/80 p-2">
-                    <div className="space-y-2">
-                      {commonCommands.map((item) => (
-                        <article
-                          key={item.id}
-                          className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 lg:flex-row lg:items-start lg:justify-between"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <p className="text-sm font-semibold text-slate-800">{item.name}</p>
-                            <p className="break-all text-xs text-slate-700">{item.commandLine}</p>
-                            <p className="text-xs text-slate-500">
-                              绑定: {item.projectId ? projectsById[item.projectId]?.name ?? item.projectId : "全局"} | 使用次数:{" "}
-                              {item.useCount} | 最近更新: {new Date(item.updatedAt).toLocaleString()}
-                            </p>
-                            {item.description ? <p className="text-xs text-slate-600">{item.description}</p> : null}
-                          </div>
-
-                          <div className="flex flex-wrap gap-2">
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              loadingLabel="标记中..."
-                              successLabel="已标记"
-                              errorLabel="标记失败"
-                              onAction={async () => {
-                                await markCommonCommandUsed(item.id);
-                              }}
-                            >
-                              已用
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              loadingLabel="保存中..."
-                              successLabel="已更新"
-                              errorLabel="更新失败"
-                              onAction={async () => {
-                                return editCommonCommand(item);
-                              }}
-                            >
-                              编辑
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              loadingLabel="删除中..."
-                              successLabel="已删除"
-                              errorLabel="删除失败"
-                              onAction={async () => {
-                                return deleteCommonCommand(item.id, item.name);
-                              }}
-                            >
-                              删除
-                            </ActionFeedbackButton>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  </ScrollArea>
-                )}
-              </div>
-            </details>
-          </CardContent>
-          </Card>
-
-          <section className="order-1 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
+          <section className="mb-4 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
             <Card className="border-white/80 bg-white/85 shadow-xl backdrop-blur-md">
               <CardHeader className="flex flex-row items-start justify-between gap-3 pb-4">
                 <div>
@@ -1210,163 +960,163 @@ export function App() {
                 </ActionFeedbackButton>
               </CardHeader>
 
-            <CardContent>
-              {projects.length === 0 ? (
-                <p className="text-sm text-slate-500">还没有项目。先输入工作区路径并扫描。</p>
-              ) : (
-                <ScrollArea className="h-[67vh] min-h-[400px] rounded-md border border-slate-200/80 bg-white/70 p-2">
-                  <div className="space-y-2">
-                    {projects.map((project) => {
-                      const status = project.status ?? "stopped";
-                      const healthStatus = project.healthStatus ?? "unknown";
-                      const isRunning = status === "running" || status === "starting";
-                      const desiredPort = project.desiredPort ? String(project.desiredPort) : "--";
-                      const displayedPort = project.port ?? project.desiredPort;
-                      const adjusted = project.portAutoAdjusted
-                        ? ` (自动避让 ${desiredPort} -> ${project.port ?? "--"})`
-                        : "";
+              <CardContent>
+                {projects.length === 0 ? (
+                  <p className="text-sm text-slate-500">还没有项目。先输入工作区路径并扫描。</p>
+                ) : (
+                  <ScrollArea className="h-[67vh] min-h-[400px] rounded-md border border-slate-200/80 bg-white/70 p-2">
+                    <div className="space-y-2">
+                      {projects.map((project) => {
+                        const status = project.status ?? "stopped";
+                        const healthStatus = project.healthStatus ?? "unknown";
+                        const isRunning = status === "running" || status === "starting";
+                        const desiredPort = project.desiredPort ? String(project.desiredPort) : "--";
+                        const displayedPort = project.port ?? project.desiredPort;
+                        const adjusted = project.portAutoAdjusted
+                          ? ` (自动避让 ${desiredPort} -> ${project.port ?? "--"})`
+                          : "";
 
-                      return (
-                        <article
-                          key={project.id}
-                          className={cn(
-                            "cursor-pointer rounded-lg border bg-white p-3 transition-colors hover:bg-slate-50",
-                            project.id === selectedProjectId ? "border-emerald-300 ring-2 ring-emerald-200" : "border-slate-200"
-                          )}
-                          onClick={() => void selectProject(project)}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold text-slate-900">{project.name}</p>
-                              <p className="mt-1 break-all text-xs text-slate-600">{project.path}</p>
-                            </div>
-                            <Badge className={cn("shrink-0", runtimeStatusBadgeClass(status))}>{status}</Badge>
-                          </div>
-
-                          <p className="mt-2 text-xs text-slate-600">
-                            类型: {project.type} | 端口: {displayedPort ? `:${displayedPort}` : "--"}
-                            {adjusted}
-                          </p>
-
-                          <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                            健康:
-                            <Badge className={healthBadgeClass(healthStatus)}>{healthStatus}</Badge>
-                          </p>
-
-                          <p className="mt-1 break-all text-xs text-slate-600">
-                            URL:{" "}
-                            {project.healthCheckUrl ? (
-                              <a
-                                href={project.healthCheckUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-cyan-700 underline-offset-2 hover:underline"
-                                onClick={(event) => event.stopPropagation()}
-                              >
-                                {project.healthCheckUrl}
-                              </a>
-                            ) : (
-                              "--"
+                        return (
+                          <article
+                            key={project.id}
+                            className={cn(
+                              "cursor-pointer rounded-lg border bg-white p-3 transition-colors hover:bg-slate-50",
+                              project.id === selectedProjectId ? "border-emerald-300 ring-2 ring-emerald-200" : "border-slate-200"
                             )}
-                          </p>
+                            onClick={() => void selectProject(project)}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-slate-900">{project.name}</p>
+                                <p className="mt-1 break-all text-xs text-slate-600">{project.path}</p>
+                              </div>
+                              <Badge className={cn("shrink-0", runtimeStatusBadgeClass(status))}>{status}</Badge>
+                            </div>
 
-                          <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              disabled={isRunning}
-                              loadingLabel="启动中..."
-                              successLabel="已触发"
-                              errorLabel="启动失败"
-                              onAction={async (event) => {
-                                event.stopPropagation();
-                                await startProject(project.path);
-                              }}
-                            >
-                              启动
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              disabled={!isRunning}
-                              loadingLabel="停止中..."
-                              successLabel="已停止"
-                              errorLabel="停止失败"
-                              onAction={async (event) => {
-                                event.stopPropagation();
-                                await stopProject(project.id);
-                              }}
-                            >
-                              停止
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="secondary"
-                              disabled={!isRunning}
-                              loadingLabel="重启中..."
-                              successLabel="已重启"
-                              errorLabel="重启失败"
-                              onAction={async (event) => {
-                                event.stopPropagation();
-                                await restartProject(project.id);
-                              }}
-                            >
-                              重启
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={isRunning}
-                              loadingLabel="检测中..."
-                              successLabel="端口已更新"
-                              errorLabel="检测失败"
-                              onAction={async (event) => {
-                                event.stopPropagation();
-                                await recheckProjectPort(project);
-                              }}
-                            >
-                              重检端口
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={!project.port}
-                              loadingLabel="探活中..."
-                              successLabel="探活完成"
-                              errorLabel="探活失败"
-                              onAction={async (event) => {
-                                event.stopPropagation();
-                                await checkHealth(project.id);
-                              }}
-                            >
-                              探活
-                            </ActionFeedbackButton>
-                            <ActionFeedbackButton
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              loadingLabel="移除中..."
-                              successLabel="已移除"
-                              errorLabel="移除失败"
-                              onAction={async (event) => {
-                                event.stopPropagation();
-                                await unregisterProject(project.id, project.name);
-                              }}
-                            >
-                              移除
-                            </ActionFeedbackButton>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
-                </ScrollArea>
-              )}
-            </CardContent>
+                            <p className="mt-2 text-xs text-slate-600">
+                              类型: {project.type} | 端口: {displayedPort ? `:${displayedPort}` : "--"}
+                              {adjusted}
+                            </p>
+
+                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                              健康:
+                              <Badge className={healthBadgeClass(healthStatus)}>{healthStatus}</Badge>
+                            </p>
+
+                            <p className="mt-1 break-all text-xs text-slate-600">
+                              URL:{" "}
+                              {project.healthCheckUrl ? (
+                                <a
+                                  href={project.healthCheckUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="text-cyan-700 underline-offset-2 hover:underline"
+                                  onClick={(event) => event.stopPropagation()}
+                                >
+                                  {project.healthCheckUrl}
+                                </a>
+                              ) : (
+                                "--"
+                              )}
+                            </p>
+
+                            <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                disabled={isRunning}
+                                loadingLabel="启动中..."
+                                successLabel="已触发"
+                                errorLabel="启动失败"
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  await startProject(project.path);
+                                }}
+                              >
+                                启动
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                disabled={!isRunning}
+                                loadingLabel="停止中..."
+                                successLabel="已停止"
+                                errorLabel="停止失败"
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  await stopProject(project.id);
+                                }}
+                              >
+                                停止
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                disabled={!isRunning}
+                                loadingLabel="重启中..."
+                                successLabel="已重启"
+                                errorLabel="重启失败"
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  await restartProject(project.id);
+                                }}
+                              >
+                                重启
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isRunning}
+                                loadingLabel="检测中..."
+                                successLabel="端口已更新"
+                                errorLabel="检测失败"
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  await recheckProjectPort(project);
+                                }}
+                              >
+                                重检端口
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!project.port}
+                                loadingLabel="探活中..."
+                                successLabel="探活完成"
+                                errorLabel="探活失败"
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  await checkHealth(project.id);
+                                }}
+                              >
+                                探活
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                loadingLabel="移除中..."
+                                successLabel="已移除"
+                                errorLabel="移除失败"
+                                onAction={async (event) => {
+                                  event.stopPropagation();
+                                  await unregisterProject(project.id, project.name);
+                                }}
+                              >
+                                移除
+                              </ActionFeedbackButton>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </ScrollArea>
+                )}
+              </CardContent>
             </Card>
 
             <Card className="border-emerald-100/90 bg-white/88 shadow-xl ring-1 ring-emerald-100/70 backdrop-blur-md">
@@ -1388,6 +1138,249 @@ export function App() {
               </CardContent>
             </Card>
           </section>
+
+          <Card className="mb-4 border-slate-200/80 bg-white/65 shadow-md backdrop-blur-sm">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base text-slate-700">辅助功能区</CardTitle>
+              <CardDescription className="text-slate-500">扫描目录、历史记录和命令维护。</CardDescription>
+            </CardHeader>
+
+            <CardContent className="space-y-4">
+              <div className="grid gap-2 md:grid-cols-[minmax(320px,1fr)_130px_130px]">
+                <Input
+                  id="workspacePath"
+                  value={workspacePath}
+                  onChange={(event) => setWorkspacePath(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      void scanWorkspace().catch(() => undefined);
+                    }
+                  }}
+                  placeholder="输入工作区或项目路径，例如: D:\\code\\workspace\\my-app"
+                />
+                <ActionFeedbackButton
+                  type="button"
+                  loadingLabel="扫描中..."
+                  successLabel="扫描完成"
+                  errorLabel="扫描失败"
+                  onAction={async () => {
+                    await scanWorkspace();
+                  }}
+                >
+                  扫描
+                </ActionFeedbackButton>
+                <ActionFeedbackButton
+                  type="button"
+                  variant="secondary"
+                  loadingLabel="添加中..."
+                  successLabel="已添加"
+                  errorLabel="添加失败"
+                  onAction={async () => {
+                    await registerProject(workspacePath);
+                  }}
+                >
+                  添加
+                </ActionFeedbackButton>
+              </div>
+
+              <p className={cn("text-sm", scanMessage.error ? "text-red-700" : "text-slate-600")}>
+                {scanMessage.text || "输入路径后可直接扫描或添加。"}
+              </p>
+
+              <details className="rounded-lg border border-slate-200/90 bg-white/70 px-3 py-2">
+                <summary className="cursor-pointer list-none text-sm font-medium text-slate-700">
+                  <span className="inline-flex items-center gap-2">
+                    扫描历史
+                    <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
+                      {scanHistory.length}
+                    </Badge>
+                  </span>
+                </summary>
+
+                <div className="mt-3 space-y-3">
+                  <div className="flex items-center justify-end">
+                    <ActionFeedbackButton
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={scanHistory.length === 0}
+                      loadingLabel="清空中..."
+                      successLabel="已清空"
+                      errorLabel="清空失败"
+                      onAction={async () => {
+                        return clearHistory();
+                      }}
+                    >
+                      清空
+                    </ActionFeedbackButton>
+                  </div>
+
+                  {scanHistory.length === 0 ? (
+                    <p className="text-sm text-slate-500">暂无历史记录。</p>
+                  ) : (
+                    <ScrollArea className="h-[184px] rounded-md border border-slate-200/80 bg-white/80 p-2">
+                      <div className="space-y-2">
+                        {scanHistory.map((item) => (
+                          <div key={item.id} className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              className="h-auto justify-between gap-3 px-3 py-2 text-left"
+                              onClick={() => setWorkspacePath(item.workspacePath)}
+                            >
+                              <span className="break-all text-xs text-slate-700">{item.workspacePath}</span>
+                              <span className="shrink-0 text-[11px] text-slate-500">
+                                {new Date(item.scannedAt).toLocaleString()} | depth {item.depth} | {item.foundCount} 项
+                              </span>
+                            </Button>
+                            <ActionFeedbackButton
+                              type="button"
+                              variant="destructive"
+                              size="sm"
+                              className="h-10"
+                              loadingLabel="删除中..."
+                              successLabel="已删除"
+                              errorLabel="删除失败"
+                              onAction={async () => {
+                                await deleteHistoryItem(item.id);
+                              }}
+                            >
+                              删除
+                            </ActionFeedbackButton>
+                          </div>
+                        ))}
+                      </div>
+                    </ScrollArea>
+                  )}
+                </div>
+              </details>
+
+              <details className="rounded-lg border border-slate-200/90 bg-white/70 px-3 py-2">
+                <summary className="cursor-pointer list-none text-sm font-medium text-slate-700">
+                  <span className="inline-flex items-center gap-2">
+                    常用命令维护
+                    <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
+                      {commonCommands.length}
+                    </Badge>
+                  </span>
+                </summary>
+
+                <div className="mt-3 space-y-3">
+                  <div className="grid gap-2 xl:grid-cols-[minmax(180px,1fr)_minmax(280px,1.6fr)_minmax(180px,1fr)_minmax(180px,1fr)_auto]">
+                    <Input
+                      value={cmdName}
+                      onChange={(event) => setCmdName(event.target.value)}
+                      placeholder="命令名称，例如：后端编译"
+                    />
+                    <Input
+                      value={cmdLine}
+                      onChange={(event) => setCmdLine(event.target.value)}
+                      placeholder="命令内容，例如：mvn clean package -DskipTests"
+                    />
+                    <Input
+                      value={cmdDesc}
+                      onChange={(event) => setCmdDesc(event.target.value)}
+                      placeholder="描述（可选）"
+                    />
+                    <Select
+                      value={cmdProjectId || GLOBAL_PROJECT_VALUE}
+                      onValueChange={(value) => setCmdProjectId(value === GLOBAL_PROJECT_VALUE ? "" : value)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="绑定项目：全局" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={GLOBAL_PROJECT_VALUE}>绑定项目：全局</SelectItem>
+                        {projects.map((project) => (
+                          <SelectItem key={project.id} value={project.id}>
+                            {project.name} ({project.id})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <ActionFeedbackButton
+                      type="button"
+                      loadingLabel="提交中..."
+                      successLabel="已添加"
+                      errorLabel="提交失败"
+                      onAction={async () => {
+                        await addCommonCommand();
+                      }}
+                    >
+                      添加命令
+                    </ActionFeedbackButton>
+                  </div>
+
+                  {commonCommands.length === 0 ? (
+                    <p className="text-sm text-slate-500">暂无常用命令。</p>
+                  ) : (
+                    <ScrollArea className="h-[220px] rounded-md border border-slate-200/80 bg-white/80 p-2">
+                      <div className="space-y-2">
+                        {commonCommands.map((item) => (
+                          <article
+                            key={item.id}
+                            className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 lg:flex-row lg:items-start lg:justify-between"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <p className="text-sm font-semibold text-slate-800">{item.name}</p>
+                              <p className="break-all text-xs text-slate-700">{item.commandLine}</p>
+                              <p className="text-xs text-slate-500">
+                                绑定: {item.projectId ? projectsById[item.projectId]?.name ?? item.projectId : "全局"} | 使用次数:{" "}
+                                {item.useCount} | 最近更新: {new Date(item.updatedAt).toLocaleString()}
+                              </p>
+                              {item.description ? <p className="text-xs text-slate-600">{item.description}</p> : null}
+                            </div>
+
+                            <div className="flex flex-wrap gap-2">
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                loadingLabel="标记中..."
+                                successLabel="已标记"
+                                errorLabel="标记失败"
+                                onAction={async () => {
+                                  await markCommonCommandUsed(item.id);
+                                }}
+                              >
+                                已用
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="secondary"
+                                loadingLabel="保存中..."
+                                successLabel="已更新"
+                                errorLabel="更新失败"
+                                onAction={async () => {
+                                  return editCommonCommand(item);
+                                }}
+                              >
+                                编辑
+                              </ActionFeedbackButton>
+                              <ActionFeedbackButton
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                loadingLabel="删除中..."
+                                successLabel="已删除"
+                                errorLabel="删除失败"
+                                onAction={async () => {
+                                  return deleteCommonCommand(item.id, item.name);
+                                }}
+                              >
+                                删除
+                              </ActionFeedbackButton>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    </ScrollArea>
+                  )}
+                </div>
+              </details>
+            </CardContent>
+          </Card>
         </div>
       </CustomScrollbar>
       <FeedbackToastStack items={toastItems} onClose={removeToast} />

@@ -10,8 +10,14 @@ const DEFAULT_MAX_OFFSET = 30;
 
 export async function resolveAvailablePort(
   desiredPort: number,
-  maxOffset = DEFAULT_MAX_OFFSET
+  options: {
+    maxOffset?: number;
+    host?: string;
+  } = {}
 ): Promise<ResolvedPort> {
+  const maxOffset = options.maxOffset ?? DEFAULT_MAX_OFFSET;
+  const host = options.host ?? "127.0.0.1";
+
   for (let offset = 0; offset <= maxOffset; offset += 1) {
     const port = desiredPort + offset;
     if (port > 65535) {
@@ -19,7 +25,7 @@ export async function resolveAvailablePort(
     }
 
     // eslint-disable-next-line no-await-in-loop
-    const available = await isPortAvailable(port);
+    const available = await isPortAvailable(port, host);
     if (available) {
       return {
         desiredPort,
@@ -29,7 +35,7 @@ export async function resolveAvailablePort(
     }
   }
 
-  throw new Error(`No available port found from ${desiredPort} to ${desiredPort + maxOffset}`);
+  throw new Error(`No available port found for host ${host} from ${desiredPort} to ${desiredPort + maxOffset}`);
 }
 
 export async function isPortAvailable(port: number, host = "127.0.0.1"): Promise<boolean> {
@@ -53,4 +59,3 @@ export async function isPortAvailable(port: number, host = "127.0.0.1"): Promise
     server.listen(port, host);
   });
 }
-

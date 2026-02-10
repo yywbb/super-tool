@@ -559,7 +559,9 @@ export class Orchestrator extends EventEmitter {
       return { startSpec: spec };
     }
 
-    const resolved = await resolveAvailablePort(config.preferredPort);
+    const resolved = await resolveAvailablePort(config.preferredPort, {
+      host: config.preferredHost
+    });
     const nextEnv = {
       ...(spec.env ?? {})
     };
