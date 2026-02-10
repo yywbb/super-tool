@@ -2,12 +2,45 @@ import path from "node:path";
 
 import { ProjectAdapter } from "./base.js";
 import { detectJavaPortFromConfig } from "../port-config-scanner.js";
+import { commandExists, PreflightResult } from "../preflight.js";
 import { ProjectInfo, StartSpec } from "../types.js";
 import { fileExists } from "../utils.js";
 
 export class JavaAdapter implements ProjectAdapter {
+  readonly id = "java";
+
   supports(project: ProjectInfo): boolean {
     return project.type === "java";
+  }
+
+  getHealthPaths(): string[] {
+    return ["/actuator/health", "/health", "/"];
+  }
+
+  async checkPreflight(project: ProjectInfo): Promise<PreflightResult> {
+    const missing: string[] = [];
+    const mvnwCmd = process.platform === "win32" ? "mvnw.cmd" : "mvnw";
+    const gradlewCmd = process.platform === "win32" ? "gradlew.bat" : "gradlew";
+
+    const hasMvnw = await fileExists(path.join(project.path, mvnwCmd));
+    const hasGradlew = await fileExists(path.join(project.path, gradlewCmd));
+
+    if (!(await commandExists("java"))) {
+      missing.push("java");
+    }
+
+    if (!hasMvnw && !hasGradlew) {
+      const hasMaven = await commandExists("mvn");
+      const hasGradle = await commandExists("gradle");
+      if (!hasMaven && !hasGradle) {
+        missing.push("mvn or gradle");
+      }
+    }
+
+    return {
+      ok: missing.length === 0,
+      missing
+    };
   }
 
   async buildStartSpec(project: ProjectInfo): Promise<StartSpec> {
@@ -35,7 +68,7 @@ export class JavaAdapter implements ProjectAdapter {
           preferredPort,
           envKeys: ["SERVER_PORT", "PORT"]
         },
-        healthPaths: ["/actuator/health", "/health", "/"]
+        healthPaths: this.getHealthPaths()
       };
     }
 
@@ -51,7 +84,7 @@ export class JavaAdapter implements ProjectAdapter {
           preferredPort,
           envKeys: ["SERVER_PORT", "PORT"]
         },
-        healthPaths: ["/actuator/health", "/health", "/"]
+        healthPaths: this.getHealthPaths()
       };
     }
 

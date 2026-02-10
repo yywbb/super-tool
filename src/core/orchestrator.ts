@@ -6,10 +6,11 @@ import { LogBus } from "./log-bus.js";
 import { resolveAvailablePort } from "./port-resolver.js";
 import { ProcessSupervisor } from "./process-supervisor.js";
 import { ProjectDetector } from "./project-detector.js";
-import { runPreflightChecks } from "./preflight.js";
 import { StateStore } from "./state-store.js";
 import { CommonCommand, LogEvent, ProjectInfo, RuntimeProject, ScanHistoryEntry, StartSpec, StatusEvent } from "./types.js";
 import { normalizeProjectPath } from "./utils.js";
+import { ProjectAdapter } from "./adapters/base.js";
+import { ProjectRecognizer } from "./recognizers/base.js";
 
 const HEALTH_POLL_MS = 10000;
 
@@ -32,6 +33,14 @@ export class Orchestrator extends EventEmitter {
     super();
     this.store = new StateStore(rootPath);
     this.wireEvents();
+  }
+
+  registerAdapter(adapter: ProjectAdapter): void {
+    this.adapters.register(adapter);
+  }
+
+  registerRecognizer(recognizer: ProjectRecognizer): void {
+    this.detector.register(recognizer);
   }
 
   async init(): Promise<void> {
@@ -207,12 +216,11 @@ export class Orchestrator extends EventEmitter {
       throw new Error(`Could not detect project type at ${absolutePath}`);
     }
 
-    const preflight = await runPreflightChecks(detected);
+    const adapter = this.adapters.resolve(detected);
+    const preflight = await adapter.checkPreflight(detected);
     if (!preflight.ok) {
       throw new Error(`Preflight failed: missing ${preflight.missing.join(", ")}`);
     }
-
-    const adapter = this.adapters.resolve(detected);
     const rawStartSpec = await adapter.buildStartSpec(detected);
     const prepared = await this.prepareStart(rawStartSpec);
 
@@ -273,6 +281,10 @@ export class Orchestrator extends EventEmitter {
     }
 
     const adapter = this.adapters.resolve(detected);
+    const preflight = await adapter.checkPreflight(detected);
+    if (!preflight.ok) {
+      throw new Error(`Preflight failed: missing ${preflight.missing.join(", ")}`);
+    }
     const rawStartSpec = await adapter.buildStartSpec(detected);
     const prepared = await this.prepareStart(rawStartSpec);
 
@@ -480,9 +492,25 @@ export class Orchestrator extends EventEmitter {
       return fromSpec;
     }
 
-    if (project.type === "java") {
-      return ["/actuator/health", "/health", "/"];
+    if (project.healthCheckUrl) {
+      try {
+        const url = new URL(project.healthCheckUrl);
+        return [url.pathname || "/"];
+      } catch {
+        // Ignore malformed persisted urls.
+      }
     }
+
+    try {
+      const adapter = this.adapters.resolve(project);
+      const fromAdapter = adapter.getHealthPaths?.(project);
+      if (fromAdapter && fromAdapter.length > 0) {
+        return fromAdapter;
+      }
+    } catch {
+      // Keep default fallback when adapter cannot be resolved.
+    }
+
     return ["/"];
   }
 

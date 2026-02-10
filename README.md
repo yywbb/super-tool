@@ -10,8 +10,8 @@ GUI 技术栈：`React 19 + TypeScript + Vite 7`。
 ```text
 [CLI] ----\
            -> [Local API Server] -> [Core Orchestrator]
-[GUI] ----/                           |- Project Detector
-                                      |- Adapter Manager (Java / Node)
+[GUI] ----/                           |- Project Detector (Recognizer-based)
+                                      |- Adapter Manager (Java / Node adapters)
                                       |- Process Supervisor
                                       |- Log Bus
                                       |- State Store (.super-tool/super-tool.db)
@@ -137,6 +137,9 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
 - Vue/React:
   - 优先执行 `dev`，其次 `start`
   - 自动识别 `pnpm/yarn/npm`
+- 可扩展机制:
+  - `ProjectDetector` 支持注册自定义 `Recognizer`
+  - `AdapterManager` 支持注册自定义 `Adapter`（包含预检和启动策略）
 - 端口冲突自动避让:
   - 启动前优先从配置文件扫描端口，再做冲突避让
   - Java: `application.yml/.yaml/.properties` 中的 `server.port`

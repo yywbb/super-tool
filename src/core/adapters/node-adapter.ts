@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 
 import { ProjectAdapter } from "./base.js";
 import { detectNodePortFromConfig } from "../port-config-scanner.js";
+import { checkRequiredCommands, PreflightResult } from "../preflight.js";
 import { ProjectInfo, StartSpec } from "../types.js";
 import { detectPackageManager } from "../utils.js";
 
@@ -11,8 +12,19 @@ interface PackageJsonLike {
 }
 
 export class NodeAdapter implements ProjectAdapter {
+  readonly id = "node";
+
   supports(project: ProjectInfo): boolean {
     return project.type === "vue" || project.type === "react";
+  }
+
+  getHealthPaths(): string[] {
+    return ["/"];
+  }
+
+  async checkPreflight(project: ProjectInfo): Promise<PreflightResult> {
+    const manager = project.packageManager ?? await detectPackageManager(project.path);
+    return checkRequiredCommands(["node", manager]);
   }
 
   async buildStartSpec(project: ProjectInfo): Promise<StartSpec> {
@@ -40,7 +52,7 @@ export class NodeAdapter implements ProjectAdapter {
       cwd: project.path,
       commandPreview: `${command} ${args.join(" ")}`,
       portConfig: this.buildPortConfig(projectType, manager, scriptCommand, detectedPort),
-      healthPaths: ["/"]
+      healthPaths: this.getHealthPaths()
     };
   }
 

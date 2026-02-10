@@ -9,7 +9,7 @@ interface PortDetectionResult {
 }
 
 interface NodePortScanOptions {
-  projectType: "vue" | "react";
+  projectType: string;
   scriptCommand?: string;
 }
 
@@ -259,4 +259,3 @@ function normalizePort(raw: string): number | undefined {
   }
   return port;
 }
-

@@ -5,6 +5,7 @@ import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { CustomScrollbar } from "@/components/custom-scrollbar";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -24,7 +25,7 @@ interface RuntimeProject {
   id: string;
   name: string;
   path: string;
-  type: "java" | "vue" | "react";
+  type: string;
   status?: RuntimeStatus;
   port?: number;
   desiredPort?: number;
@@ -246,6 +247,14 @@ export function App() {
     });
   }, []);
 
+  const focusProjectLogs = useCallback(async (projectId: string) => {
+    shouldStickLogBottomRef.current = true;
+    setSelectedProjectId(projectId);
+    selectedProjectIdRef.current = projectId;
+    await loadLogs(projectId, setLogText);
+    subscribeToProjectLogs(wsRef.current, projectId);
+  }, []);
+
   const refreshStatuses = useCallback(async () => {
     try {
       const statuses = await requestJson<RuntimeProject[]>("/api/projects/status");
@@ -270,16 +279,18 @@ export function App() {
   const startProject = useCallback(
     async (projectPath: string) => {
       try {
-        await requestJson<RuntimeProject>("/api/projects/start", {
+        const runtime = await requestJson<RuntimeProject>("/api/projects/start", {
           method: "POST",
           body: JSON.stringify({ path: projectPath })
         });
+        mergeProjects([runtime]);
+        await focusProjectLogs(runtime.id);
         await refreshStatuses();
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
       }
     },
-    [refreshStatuses]
+    [focusProjectLogs, mergeProjects, refreshStatuses]
   );
 
   const registerProject = useCallback(
@@ -322,15 +333,17 @@ export function App() {
   const restartProject = useCallback(
     async (projectId: string) => {
       try {
-        await requestJson<RuntimeProject>(`/api/projects/${projectId}/restart`, {
+        const runtime = await requestJson<RuntimeProject>(`/api/projects/${projectId}/restart`, {
           method: "POST"
         });
+        mergeProjects([runtime]);
+        await focusProjectLogs(runtime.id);
         await refreshStatuses();
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
       }
     },
-    [refreshStatuses]
+    [focusProjectLogs, mergeProjects, refreshStatuses]
   );
 
   const unregisterProject = useCallback(async (projectId: string, projectName: string) => {
@@ -511,11 +524,8 @@ export function App() {
   );
 
   const selectProject = useCallback(async (project: RuntimeProject) => {
-    shouldStickLogBottomRef.current = true;
-    setSelectedProjectId(project.id);
-    await loadLogs(project.id, setLogText);
-    subscribeToProjectLogs(wsRef.current, project.id);
-  }, []);
+    await focusProjectLogs(project.id);
+  }, [focusProjectLogs]);
 
   useEffect(() => {
     void refreshStatuses();
@@ -583,7 +593,7 @@ export function App() {
     : "未选择项目";
 
   return (
-    <div className="relative min-h-screen pb-8">
+    <div className="relative flex h-screen flex-col overflow-hidden">
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95">
         <div className="flex h-12 w-full items-center justify-between gap-3 px-3 md:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -647,7 +657,8 @@ export function App() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto flex w-full max-w-[1320px] flex-col px-4 pt-5 md:px-8">
+      <CustomScrollbar className="relative z-10 flex-1">
+        <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 pb-8 pt-5 md:px-8">
         <header className="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div>
             <h1 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">Super Tool</h1>
@@ -855,7 +866,7 @@ export function App() {
           </CardContent>
         </Card>
 
-        <section className="order-1 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
+          <section className="order-1 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
           <Card className="border-white/80 bg-white/85 shadow-xl backdrop-blur-md">
             <CardHeader className="flex flex-row items-start justify-between gap-3 pb-4">
               <div>
@@ -1004,19 +1015,20 @@ export function App() {
             </CardHeader>
 
             <CardContent>
-              <div
+              <CustomScrollbar
                 ref={logViewRef}
                 onScroll={handleLogScroll}
-                className="app-scrollbar h-[67vh] min-h-[400px] overflow-auto rounded-xl border border-slate-700 bg-slate-950 p-3"
+                className="h-[67vh] min-h-[400px] rounded-xl border border-slate-700 bg-slate-950 p-3"
               >
                 <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-emerald-100">
                   {logText || "暂无日志输出，先选择一个项目。"}
                 </pre>
-              </div>
+              </CustomScrollbar>
             </CardContent>
           </Card>
-        </section>
-      </main>
+          </section>
+        </div>
+      </CustomScrollbar>
     </div>
   );
 }

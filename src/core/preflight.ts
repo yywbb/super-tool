@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { ProjectInfo } from "./types.js";
-
 const execFileAsync = promisify(execFile);
 
 export interface PreflightResult {
@@ -20,30 +18,12 @@ export async function commandExists(command: string): Promise<boolean> {
   }
 }
 
-export async function runPreflightChecks(project: ProjectInfo): Promise<PreflightResult> {
+export async function checkRequiredCommands(commands: string[]): Promise<PreflightResult> {
   const missing: string[] = [];
-
-  if (project.type === "java") {
-    const hasMaven = await commandExists("mvn");
-    const hasGradle = await commandExists("gradle");
-    const hasJava = await commandExists("java");
-
-    if (!hasJava) {
-      missing.push("java");
-    }
-    if (!hasMaven && !hasGradle) {
-      missing.push("mvn or gradle");
-    }
-  }
-
-  if (project.type === "vue" || project.type === "react") {
-    if (!(await commandExists("node"))) {
-      missing.push("node");
-    }
-
-    const manager = project.packageManager ?? "npm";
-    if (!(await commandExists(manager))) {
-      missing.push(manager);
+  for (const command of commands) {
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await commandExists(command))) {
+      missing.push(command);
     }
   }
 

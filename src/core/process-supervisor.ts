@@ -6,6 +6,7 @@ import { LogEvent, RuntimeStatus, StartSpec, StatusEvent, StreamKind } from "./t
 
 const execFileAsync = promisify(execFile);
 const STOP_TIMEOUT_MS = 8000;
+const PARTIAL_LINE_FLUSH_MS = 700;
 
 interface RunningProcess {
   projectId: string;
@@ -140,25 +141,69 @@ export class ProcessSupervisor extends EventEmitter {
     }
 
     let buffer = "";
+    let finalized = false;
+    let partialFlushTimer: NodeJS.Timeout | undefined;
+    const emitParsedLine = (line: string) => {
+      this.emitLog(projectId, streamKind, line);
+      const detectedPort = this.tryExtractPort(line);
+      if (detectedPort && detectedPort !== record.port) {
+        record.port = detectedPort;
+        this.emitStatus({
+          projectId,
+          status: "running",
+          pid: record.process.pid,
+          port: detectedPort,
+          timestamp: new Date().toISOString()
+        });
+      }
+    };
+    const clearPartialFlushTimer = () => {
+      if (!partialFlushTimer) {
+        return;
+      }
+      clearTimeout(partialFlushTimer);
+      partialFlushTimer = undefined;
+    };
+    const flushBufferedLine = () => {
+      if (buffer.length === 0) {
+        return;
+      }
+      emitParsedLine(buffer);
+      buffer = "";
+    };
+    const schedulePartialFlush = () => {
+      clearPartialFlushTimer();
+      if (buffer.length === 0) {
+        return;
+      }
+      partialFlushTimer = setTimeout(() => {
+        partialFlushTimer = undefined;
+        flushBufferedLine();
+      }, PARTIAL_LINE_FLUSH_MS);
+      partialFlushTimer.unref();
+    };
+    const flushRemainder = () => {
+      if (finalized) {
+        return;
+      }
+      finalized = true;
+      clearPartialFlushTimer();
+      flushBufferedLine();
+    };
+
     stream.on("data", (chunk) => {
       buffer += chunk.toString();
-      const lines = buffer.split(/\r?\n/);
+      const lines = buffer.split(/\r\n|\r|\n/);
       buffer = lines.pop() ?? "";
       for (const line of lines) {
-        this.emitLog(projectId, streamKind, line);
-        const detectedPort = this.tryExtractPort(line);
-        if (detectedPort && detectedPort !== record.port) {
-          record.port = detectedPort;
-          this.emitStatus({
-            projectId,
-            status: "running",
-            pid: record.process.pid,
-            port: detectedPort,
-            timestamp: new Date().toISOString()
-          });
-        }
+        emitParsedLine(line);
       }
+      schedulePartialFlush();
     });
+
+    stream.once("end", flushRemainder);
+    stream.once("close", flushRemainder);
+    stream.once("error", flushRemainder);
   }
 
   private tryExtractPort(line: string): number | undefined {

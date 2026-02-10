@@ -1,8 +1,11 @@
-import { readFile, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { detectPackageManager, fileExists, normalizeProjectPath, projectIdFromPath } from "./utils.js";
+import { JavaRecognizer } from "./recognizers/java-recognizer.js";
+import { NodeRecognizer } from "./recognizers/node-recognizer.js";
+import { normalizeProjectPath } from "./utils.js";
 import { ProjectInfo } from "./types.js";
+import { ProjectRecognizer } from "./recognizers/base.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -14,52 +17,31 @@ const IGNORED_DIRS = new Set([
   ".vscode"
 ]);
 
-interface PackageJsonLike {
-  name?: string;
-  scripts?: Record<string, string>;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-}
-
 export class ProjectDetector {
+  private readonly recognizers: ProjectRecognizer[];
+
+  constructor(recognizers: ProjectRecognizer[] = [new JavaRecognizer(), new NodeRecognizer()]) {
+    this.recognizers = recognizers;
+  }
+
+  register(recognizer: ProjectRecognizer): void {
+    const exists = this.recognizers.some((item) => item.id === recognizer.id);
+    if (exists) {
+      return;
+    }
+    this.recognizers.push(recognizer);
+  }
+
   async detectProject(projectPath: string): Promise<ProjectInfo | null> {
     const absolutePath = normalizeProjectPath(projectPath);
-    const name = path.basename(absolutePath);
-
-    if (await this.isJavaProject(absolutePath)) {
-      return {
-        id: projectIdFromPath(absolutePath),
-        name,
-        path: absolutePath,
-        type: "java"
-      };
+    for (const recognizer of this.recognizers) {
+      // eslint-disable-next-line no-await-in-loop
+      const detected = await recognizer.detect(absolutePath);
+      if (detected) {
+        return detected;
+      }
     }
-
-    const pkgFile = path.join(absolutePath, "package.json");
-    if (!(await fileExists(pkgFile))) {
-      return null;
-    }
-
-    const pkg = await this.readPackageJson(pkgFile);
-    const dependencies = {
-      ...(pkg.dependencies ?? {}),
-      ...(pkg.devDependencies ?? {})
-    };
-
-    const isVue = Boolean(dependencies.vue || dependencies["@vue/cli-service"]);
-    const isReact = Boolean(dependencies.react || dependencies["react-dom"]);
-    if (!isVue && !isReact) {
-      return null;
-    }
-
-    return {
-      id: projectIdFromPath(absolutePath),
-      name: pkg.name ?? name,
-      path: absolutePath,
-      type: isVue ? "vue" : "react",
-      packageManager: await detectPackageManager(absolutePath),
-      script: this.detectStartScript(pkg.scripts ?? {})
-    };
+    return null;
   }
 
   async scanProjects(rootPath: string, maxDepth = 3): Promise<ProjectInfo[]> {
@@ -97,40 +79,4 @@ export class ProjectDetector {
     await walk(absoluteRoot, 0);
     return Array.from(projects.values()).sort((a, b) => a.name.localeCompare(b.name));
   }
-
-  private async isJavaProject(projectPath: string): Promise<boolean> {
-    const markers = [
-      "pom.xml",
-      "build.gradle",
-      "build.gradle.kts",
-      "mvnw",
-      "mvnw.cmd",
-      "gradlew",
-      "gradlew.bat"
-    ];
-
-    const checks = markers.map(async (marker) => fileExists(path.join(projectPath, marker)));
-    const result = await Promise.all(checks);
-    return result.some(Boolean);
-  }
-
-  private async readPackageJson(filePath: string): Promise<PackageJsonLike> {
-    try {
-      const content = await readFile(filePath, "utf8");
-      return JSON.parse(content) as PackageJsonLike;
-    } catch {
-      return {};
-    }
-  }
-
-  private detectStartScript(scripts: Record<string, string>): string | undefined {
-    if (scripts.dev) {
-      return "dev";
-    }
-    if (scripts.start) {
-      return "start";
-    }
-    return undefined;
-  }
 }
-

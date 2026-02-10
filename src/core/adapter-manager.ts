@@ -6,11 +6,20 @@ import { ProjectInfo } from "./types.js";
 export class AdapterManager {
   private readonly adapters: ProjectAdapter[];
 
-  constructor() {
-    this.adapters = [
-      new JavaAdapter(),
-      new NodeAdapter()
-    ];
+  constructor(adapters: ProjectAdapter[] = [new JavaAdapter(), new NodeAdapter()]) {
+    this.adapters = [...adapters];
+  }
+
+  register(adapter: ProjectAdapter): void {
+    const exists = this.adapters.some((item) => item.id === adapter.id);
+    if (exists) {
+      return;
+    }
+    this.adapters.push(adapter);
+  }
+
+  list(): readonly ProjectAdapter[] {
+    return this.adapters;
   }
 
   resolve(project: ProjectInfo): ProjectAdapter {
@@ -21,4 +30,3 @@ export class AdapterManager {
     return adapter;
   }
 }
-
