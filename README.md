@@ -100,6 +100,9 @@ npx tsx src/cli/main.ts commands-delete <command-id> --api http://127.0.0.1:7777
 # 启动项目
 npx tsx src/cli/main.ts start D:\code\workspace\my-react-app --api http://127.0.0.1:7777
 
+# 手动重检端口占用（不启动进程）
+npx tsx src/cli/main.ts port-recheck D:\code\workspace\my-react-app --api http://127.0.0.1:7777
+
 # 查看状态
 npx tsx src/cli/main.ts status --api http://127.0.0.1:7777
 
@@ -123,6 +126,7 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
 - `POST /api/commands/:id/use`
 - `DELETE /api/commands/:id`
 - `POST /api/projects/start` body: `{ "path": "..." }`
+- `POST /api/projects/port/recheck` body: `{ "path": "..." }`
 - `POST /api/projects/:id/stop`
 - `POST /api/projects/:id/restart`
 - `GET /api/projects/:id/logs?lines=300`
@@ -145,6 +149,8 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
   - Java: `application.yml/.yaml/.properties` 中的 `server.port`
   - Vue/React: `package.json scripts` 里的 `--port/-p`、`.env*` 的 `PORT`、`vite.config.*` / `vue.config.*`
   - 扫描不到时回退默认值（Java `8080`、Vue `5173`、React `3000`），冲突时自动递增
+  - 支持手动重检（GUI“重检端口”按钮 / CLI `port-recheck` / API `POST /api/projects/port/recheck`）
+  - 项目运行中不支持手动重检（避免与正在占用的进程冲突），请使用“重启”
 - 健康检查:
   - Java 默认尝试 `/actuator/health`、`/health`、`/`
   - Vue/React 默认 `/`

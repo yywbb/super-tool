@@ -70,6 +70,41 @@ interface CommonCommand {
   useCount: number;
 }
 
+interface SystemStatusPayload {
+  checkedAt: string;
+  service: string;
+  hostname: string;
+  platform: string;
+  arch: string;
+  nodeVersion: string;
+  processUptimeSec: number;
+  systemUptimeSec: number;
+  cpuCount: number;
+  loadAverage: number[];
+  memory: {
+    totalBytes: number;
+    freeBytes: number;
+    usedBytes: number;
+    usagePercent: number;
+    rssBytes: number;
+    heapUsedBytes: number;
+    heapTotalBytes: number;
+  };
+  publicIp: {
+    ip?: string;
+    source?: string;
+    fetchedAt?: string;
+    error?: string;
+  };
+  projects: {
+    total: number;
+    running: number;
+    starting: number;
+    stopped: number;
+    error: number;
+  };
+}
+
 const INITIAL_MESSAGE: ScanMessage = { text: "" };
 const GLOBAL_PROJECT_VALUE = "__global__";
 
@@ -85,6 +120,8 @@ export function App() {
   const [projectsById, setProjectsById] = useState<Record<string, RuntimeProject>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [logText, setLogText] = useState("");
+  const [systemStatus, setSystemStatus] = useState<SystemStatusPayload | null>(null);
+  const [systemStatusError, setSystemStatusError] = useState<string | null>(null);
   const [isDesktopShell, setIsDesktopShell] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
@@ -276,6 +313,16 @@ export function App() {
     }
   }, []);
 
+  const refreshSystemStatus = useCallback(async () => {
+    try {
+      const status = await requestJson<SystemStatusPayload>("/api/system/status");
+      setSystemStatus(status);
+      setSystemStatusError(null);
+    } catch (error) {
+      setSystemStatusError(normalizeError(error));
+    }
+  }, []);
+
   const startProject = useCallback(
     async (projectPath: string) => {
       try {
@@ -344,6 +391,27 @@ export function App() {
       }
     },
     [focusProjectLogs, mergeProjects, refreshStatuses]
+  );
+
+  const recheckProjectPort = useCallback(
+    async (project: RuntimeProject) => {
+      try {
+        const runtime = await requestJson<RuntimeProject>("/api/projects/port/recheck", {
+          method: "POST",
+          body: JSON.stringify({ path: project.path })
+        });
+        mergeProjects([runtime]);
+        const desiredPort = runtime.desiredPort ?? runtime.port;
+        if (desiredPort && runtime.portAutoAdjusted) {
+          setScanMessage({ text: `端口重检完成: ${runtime.name} 自动避让 ${desiredPort} -> ${runtime.port ?? "--"}` });
+          return;
+        }
+        setScanMessage({ text: `端口重检完成: ${runtime.name} 可用端口 ${runtime.port ?? "--"}` });
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+      }
+    },
+    [mergeProjects]
   );
 
   const unregisterProject = useCallback(async (projectId: string, projectName: string) => {
@@ -531,7 +599,18 @@ export function App() {
     void refreshStatuses();
     void loadScanHistory(setScanHistory);
     void refreshCommonCommands();
-  }, [refreshStatuses, refreshCommonCommands]);
+    void refreshSystemStatus();
+  }, [refreshStatuses, refreshCommonCommands, refreshSystemStatus]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void refreshSystemStatus();
+    }, 30000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [refreshSystemStatus]);
 
   useEffect(() => {
     let isDisposed = false;
@@ -593,7 +672,7 @@ export function App() {
     : "未选择项目";
 
   return (
-    <div className="relative flex h-screen flex-col overflow-hidden">
+    <div className="relative flex h-[100dvh] min-h-[100dvh] flex-col overflow-hidden">
       <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95">
         <div className="flex h-12 w-full items-center justify-between gap-3 px-3 md:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -659,26 +738,110 @@ export function App() {
 
       <CustomScrollbar className="relative z-10 flex-1">
         <div className="mx-auto flex w-full max-w-[1320px] flex-col px-4 pb-8 pt-5 md:px-8">
-        <header className="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">Super Tool</h1>
-            <p className="mt-2 text-sm text-slate-600">项目与日志优先视图</p>
-          </div>
+          <header className="mb-4 flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+            <div>
+              <h1 className="text-3xl font-bold tracking-tight text-slate-900 md:text-4xl">Super Tool</h1>
+              <p className="mt-2 text-sm text-slate-600">项目与日志优先视图</p>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="border-slate-300 bg-white/80">
-              总项目 {projects.length}
-            </Badge>
-            <Badge variant="outline" className="border-emerald-200 bg-emerald-50/80 text-emerald-800">
-              运行中 {runningProjectCount}
-            </Badge>
-            <Badge variant="secondary" className="border border-cyan-200/80 bg-cyan-50 text-cyan-900">
-              WebSocket Logs
-            </Badge>
-          </div>
-        </header>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="border-slate-300 bg-white/80">
+                总项目 {projects.length}
+              </Badge>
+              <Badge variant="outline" className="border-emerald-200 bg-emerald-50/80 text-emerald-800">
+                运行中 {runningProjectCount}
+              </Badge>
+              <Badge variant="secondary" className="border border-cyan-200/80 bg-cyan-50 text-cyan-900">
+                WebSocket Logs
+              </Badge>
+            </div>
+          </header>
 
-        <Card className="order-2 mb-4 border-slate-200/80 bg-white/65 shadow-md backdrop-blur-sm">
+          <Card className="mb-4 border-slate-200/80 bg-white/68 shadow-md backdrop-blur-sm">
+            <CardHeader className="pb-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <CardTitle className="text-base text-slate-700">当前系统状态</CardTitle>
+                  <CardDescription className="text-slate-500">主机资源、服务运行状态和公网 IP。</CardDescription>
+                </div>
+                <Button type="button" size="sm" variant="secondary" onClick={() => void refreshSystemStatus()}>
+                  刷新状态
+                </Button>
+              </div>
+            </CardHeader>
+
+            <CardContent className="space-y-3">
+              {systemStatusError ? <p className="text-sm text-red-700">{systemStatusError}</p> : null}
+
+              {!systemStatus ? (
+                <p className="text-sm text-slate-500">系统状态加载中...</p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="border-slate-300 bg-white/85 text-slate-700">
+                      主机 {systemStatus.hostname}
+                    </Badge>
+                    <Badge variant="outline" className="border-slate-300 bg-white/85 text-slate-700">
+                      平台 {systemStatus.platform}/{systemStatus.arch}
+                    </Badge>
+                    <Badge variant="outline" className="border-slate-300 bg-white/85 text-slate-700">
+                      CPU {systemStatus.cpuCount} 核
+                    </Badge>
+                    <Badge variant="outline" className="border-emerald-200 bg-emerald-50/80 text-emerald-800">
+                      运行中 {systemStatus.projects.running}
+                    </Badge>
+                    <Badge variant="outline" className="border-amber-200 bg-amber-50/80 text-amber-800">
+                      启动中 {systemStatus.projects.starting}
+                    </Badge>
+                    <Badge variant="outline" className="border-red-200 bg-red-50/80 text-red-800">
+                      异常 {systemStatus.projects.error}
+                    </Badge>
+                  </div>
+
+                  <div className="grid gap-2 lg:grid-cols-2">
+                    <div className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-sm text-slate-700">
+                      <p className="font-medium text-slate-800">公网 IP</p>
+                      <p className="mt-1 break-all">
+                        {systemStatus.publicIp.ip ? systemStatus.publicIp.ip : "--"}
+                        {systemStatus.publicIp.source ? ` (${systemStatus.publicIp.source})` : ""}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {systemStatus.publicIp.error
+                          ? `获取失败: ${systemStatus.publicIp.error}`
+                          : `更新时间: ${new Date(systemStatus.publicIp.fetchedAt ?? systemStatus.checkedAt).toLocaleString()}`}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-sm text-slate-700">
+                      <p className="font-medium text-slate-800">内存占用</p>
+                      <p className="mt-1">
+                        {formatBytes(systemStatus.memory.usedBytes)} / {formatBytes(systemStatus.memory.totalBytes)} (
+                        {systemStatus.memory.usagePercent}%)
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        RSS {formatBytes(systemStatus.memory.rssBytes)} | Heap {formatBytes(systemStatus.memory.heapUsedBytes)} /{" "}
+                        {formatBytes(systemStatus.memory.heapTotalBytes)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2 lg:grid-cols-3">
+                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600">
+                      Node: {systemStatus.nodeVersion}
+                    </p>
+                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600">
+                      进程运行: {formatDuration(systemStatus.processUptimeSec)}
+                    </p>
+                    <p className="rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-xs text-slate-600">
+                      负载(1/5/15): {systemStatus.loadAverage.join(" / ")}
+                    </p>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="order-2 mb-4 border-slate-200/80 bg-white/65 shadow-md backdrop-blur-sm">
           <CardHeader className="pb-4">
             <CardTitle className="text-base text-slate-700">辅助功能区</CardTitle>
             <CardDescription className="text-slate-500">扫描目录、历史记录和命令维护（次要）。</CardDescription>
@@ -700,7 +863,11 @@ export function App() {
               <Button type="button" onClick={() => void scanWorkspace()}>
                 扫描
               </Button>
-              <Button type="button" variant="secondary" onClick={() => void registerProject(workspacePath)}>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => void registerProject(workspacePath)}
+              >
                 添加
               </Button>
             </div>
@@ -864,19 +1031,24 @@ export function App() {
               </div>
             </details>
           </CardContent>
-        </Card>
+          </Card>
 
           <section className="order-1 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
-          <Card className="border-white/80 bg-white/85 shadow-xl backdrop-blur-md">
-            <CardHeader className="flex flex-row items-start justify-between gap-3 pb-4">
-              <div>
-                <CardTitle className="text-base">项目列表</CardTitle>
-                <CardDescription>核心控制区，选择项目后右侧同步展示实时日志。</CardDescription>
-              </div>
-              <Button type="button" size="sm" variant="secondary" onClick={() => void refreshStatuses()}>
-                刷新状态
-              </Button>
-            </CardHeader>
+            <Card className="border-white/80 bg-white/85 shadow-xl backdrop-blur-md">
+              <CardHeader className="flex flex-row items-start justify-between gap-3 pb-4">
+                <div>
+                  <CardTitle className="text-base">项目列表</CardTitle>
+                  <CardDescription>核心控制区，选择项目后右侧同步展示实时日志。</CardDescription>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void refreshStatuses()}
+                >
+                  刷新状态
+                </Button>
+              </CardHeader>
 
             <CardContent>
               {projects.length === 0 ? (
@@ -978,6 +1150,18 @@ export function App() {
                               type="button"
                               size="sm"
                               variant="outline"
+                              disabled={isRunning}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void recheckProjectPort(project);
+                              }}
+                            >
+                              重检端口
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
                               disabled={!project.port}
                               onClick={(event) => {
                                 event.stopPropagation();
@@ -990,7 +1174,6 @@ export function App() {
                               type="button"
                               size="sm"
                               variant="destructive"
-                              className="lg:col-span-2"
                               onClick={(event) => {
                                 event.stopPropagation();
                                 void unregisterProject(project.id, project.name);
@@ -1006,26 +1189,26 @@ export function App() {
                 </ScrollArea>
               )}
             </CardContent>
-          </Card>
+            </Card>
 
-          <Card className="border-emerald-100/90 bg-white/88 shadow-xl ring-1 ring-emerald-100/70 backdrop-blur-md">
-            <CardHeader className="pb-4">
-              <CardTitle className="text-base">实时日志（主视图）</CardTitle>
-              <CardDescription className="truncate">{currentProjectLabel}</CardDescription>
-            </CardHeader>
+            <Card className="border-emerald-100/90 bg-white/88 shadow-xl ring-1 ring-emerald-100/70 backdrop-blur-md">
+              <CardHeader className="pb-4">
+                <CardTitle className="text-base">实时日志（主视图）</CardTitle>
+                <CardDescription className="truncate">{currentProjectLabel}</CardDescription>
+              </CardHeader>
 
-            <CardContent>
-              <CustomScrollbar
-                ref={logViewRef}
-                onScroll={handleLogScroll}
-                className="h-[67vh] min-h-[400px] rounded-xl border border-slate-700 bg-slate-950 p-3"
-              >
-                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-emerald-100">
-                  {logText || "暂无日志输出，先选择一个项目。"}
-                </pre>
-              </CustomScrollbar>
-            </CardContent>
-          </Card>
+              <CardContent>
+                <CustomScrollbar
+                  ref={logViewRef}
+                  onScroll={handleLogScroll}
+                  className="h-[67vh] min-h-[400px] rounded-xl border border-slate-700 bg-slate-950 p-3"
+                >
+                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-emerald-100">
+                    {logText || "暂无日志输出，先选择一个项目。"}
+                  </pre>
+                </CustomScrollbar>
+              </CardContent>
+            </Card>
           </section>
         </div>
       </CustomScrollbar>
@@ -1075,6 +1258,37 @@ function healthBadgeClass(status: HealthStatus): string {
     default:
       return "border border-slate-300 bg-slate-100 text-slate-700";
   }
+}
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "0 B";
+  }
+
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+  const scaled = value / Math.pow(1024, index);
+  const fixed = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+  return `${scaled.toFixed(fixed)} ${units[index]}`;
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    return "--";
+  }
+
+  const totalSeconds = Math.floor(seconds);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${secs}s`;
+  }
+  return `${secs}s`;
 }
 
 function subscribeToProjectLogs(socket: WebSocket | null, projectId: string): void {

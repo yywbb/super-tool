@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import http from "node:http";
+import os from "node:os";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +31,68 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
       ok: true,
       service: "super-tool",
       time: new Date().toISOString()
+    });
+  });
+
+  app.get("/api/system/status", async (_req, res) => {
+    const checkedAt = new Date().toISOString();
+    const statuses = orchestrator.listStatuses();
+    const publicIp = await resolvePublicIp();
+    const totalMemory = os.totalmem();
+    const freeMemory = os.freemem();
+    const usedMemory = Math.max(totalMemory - freeMemory, 0);
+    const usagePercent = totalMemory > 0 ? Number(((usedMemory / totalMemory) * 100).toFixed(1)) : 0;
+    const processMemory = process.memoryUsage();
+
+    let running = 0;
+    let starting = 0;
+    let stopped = 0;
+    let error = 0;
+    for (const project of statuses) {
+      switch (project.status) {
+        case "running":
+          running += 1;
+          break;
+        case "starting":
+          starting += 1;
+          break;
+        case "error":
+          error += 1;
+          break;
+        default:
+          stopped += 1;
+          break;
+      }
+    }
+
+    res.json({
+      checkedAt,
+      service: "super-tool",
+      hostname: os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      nodeVersion: process.version,
+      processUptimeSec: Math.floor(process.uptime()),
+      systemUptimeSec: Math.floor(os.uptime()),
+      cpuCount: os.cpus().length,
+      loadAverage: os.loadavg().map((value) => Number(value.toFixed(2))),
+      memory: {
+        totalBytes: totalMemory,
+        freeBytes: freeMemory,
+        usedBytes: usedMemory,
+        usagePercent,
+        rssBytes: processMemory.rss,
+        heapUsedBytes: processMemory.heapUsed,
+        heapTotalBytes: processMemory.heapTotal
+      },
+      publicIp,
+      projects: {
+        total: statuses.length,
+        running,
+        starting,
+        stopped,
+        error
+      }
     });
   });
 
@@ -192,6 +255,20 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
       }
       const runtime = await orchestrator.startProject(projectPath);
       res.status(201).json(runtime);
+    } catch (error) {
+      res.status(400).json({ error: normalizeError(error) });
+    }
+  });
+
+  app.post("/api/projects/port/recheck", async (req, res) => {
+    try {
+      const projectPath = String(req.body?.path ?? "").trim();
+      if (!projectPath) {
+        res.status(400).json({ error: "body.path is required" });
+        return;
+      }
+      const runtime = await orchestrator.recheckProjectPort(projectPath);
+      res.json(runtime);
     } catch (error) {
       res.status(400).json({ error: normalizeError(error) });
     }
@@ -366,4 +443,100 @@ async function pathExists(targetPath: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+interface PublicIpResult {
+  ip?: string;
+  source?: string;
+  fetchedAt?: string;
+  error?: string;
+}
+
+const PUBLIC_IP_PROVIDERS: Array<{ name: string; url: string; mode: "json" | "text" }> = [
+  { name: "ipify", url: "https://api64.ipify.org?format=json", mode: "json" },
+  { name: "ifconfig.me", url: "https://ifconfig.me/ip", mode: "text" },
+  { name: "icanhazip", url: "https://ipv4.icanhazip.com", mode: "text" }
+];
+
+async function resolvePublicIp(timeoutMs = 1800): Promise<PublicIpResult> {
+  const attempts = PUBLIC_IP_PROVIDERS.map(async (provider) => {
+    try {
+      const ip = await fetchPublicIpFromProvider(provider, timeoutMs);
+      return { ip, source: provider.name };
+    } catch (error) {
+      throw new Error(`${provider.name}: ${normalizeError(error)}`);
+    }
+  });
+
+  try {
+    const resolved = await Promise.any(attempts);
+    return {
+      ip: resolved.ip,
+      source: resolved.source,
+      fetchedAt: new Date().toISOString()
+    };
+  } catch (error) {
+    let message = "public ip unavailable";
+    if (typeof AggregateError !== "undefined" && error instanceof AggregateError && error.errors.length > 0) {
+      message = error.errors
+        .map((entry) => normalizeError(entry))
+        .join("; ");
+    } else {
+      message = normalizeError(error);
+    }
+
+    return {
+      error: message
+    };
+  }
+}
+
+async function fetchPublicIpFromProvider(
+  provider: { name: string; url: string; mode: "json" | "text" },
+  timeoutMs: number
+): Promise<string> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+  timer.unref();
+
+  try {
+    const response = await fetch(provider.url, {
+      signal: controller.signal,
+      headers: {
+        accept: provider.mode === "json" ? "application/json" : "text/plain"
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(`${provider.name}: HTTP ${response.status}`);
+    }
+
+    if (provider.mode === "json") {
+      const payload = (await response.json()) as { ip?: unknown };
+      if (typeof payload.ip !== "string") {
+        throw new Error(`${provider.name}: invalid response`);
+      }
+      return sanitizeIp(payload.ip);
+    }
+
+    return sanitizeIp(await response.text());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sanitizeIp(rawValue: string): string {
+  const value = rawValue.trim();
+  if (!value) {
+    throw new Error("empty ip response");
+  }
+
+  const compact = value.split("\n")[0].trim();
+  if (!compact) {
+    throw new Error("empty ip response");
+  }
+
+  return compact;
 }

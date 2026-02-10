@@ -33,11 +33,13 @@
   html,
   body,
   #root {
+    height: 100%;
     min-height: 100%;
   }
 
   body {
     @apply bg-background text-foreground antialiased;
+    overflow-x: hidden;
     font-family: "Space Grotesk", "Segoe UI", sans-serif;
     background-image:
       radial-gradient(circle at 88% -12%, hsl(25 88% 79% / 0.34), transparent 36%),

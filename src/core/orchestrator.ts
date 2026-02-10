@@ -311,6 +311,54 @@ export class Orchestrator extends EventEmitter {
     return next;
   }
 
+  async recheckProjectPort(projectPath: string): Promise<RuntimeProject> {
+    const absolutePath = normalizeProjectPath(projectPath);
+    const existing = this.store.findByPath(absolutePath);
+    if (existing && (existing.status === "running" || existing.status === "starting")) {
+      throw new Error(`Project ${existing.id} is running. Use restart to re-check port occupancy.`);
+    }
+
+    const detected = await this.detector.detectProject(absolutePath);
+    if (!detected) {
+      throw new Error(`Could not detect project type at ${absolutePath}`);
+    }
+
+    const adapter = this.adapters.resolve(detected);
+    const rawStartSpec = await adapter.buildStartSpec(detected);
+    const prepared = await this.prepareStart(rawStartSpec);
+    const now = new Date().toISOString();
+
+    const next: RuntimeProject = {
+      ...(existing ?? {
+        ...detected,
+        status: "stopped",
+        healthStatus: "unknown",
+        stoppedAt: now
+      }),
+      ...detected,
+      status: existing?.status ?? "stopped",
+      desiredPort: prepared.desiredPort,
+      port: prepared.selectedPort,
+      portAutoAdjusted: prepared.autoAdjusted,
+      healthCheckUrl: this.buildHealthCheckUrl(prepared.selectedPort, prepared.startSpec.healthPaths),
+      startSpec: prepared.startSpec
+    };
+
+    if (!next.healthStatus) {
+      next.healthStatus = "unknown";
+    }
+    if (next.status === "stopped" && !next.stoppedAt) {
+      next.stoppedAt = now;
+    }
+
+    if (existing) {
+      await this.store.upsert(next);
+      this.emit("status", next);
+    }
+
+    return next;
+  }
+
   getLogs(projectId: string, lines = 200): LogEvent[] {
     return this.logBus.getRecent(projectId, lines);
   }

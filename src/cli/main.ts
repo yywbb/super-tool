@@ -270,6 +270,19 @@ program
   });
 
 program
+  .command("port-recheck")
+  .description("Re-check port occupancy for a project path without starting process")
+  .argument("<path>", "Project path")
+  .action(async (projectPath: string, _options: unknown, command: Command) => {
+    const api = getApiUrl(command);
+    const result = await apiRequest(`${api}/api/projects/port/recheck`, {
+      method: "POST",
+      body: JSON.stringify({ path: projectPath })
+    });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  });
+
+program
   .command("status")
   .description("List project runtime statuses")
   .action(async (_options: unknown, command: Command) => {
