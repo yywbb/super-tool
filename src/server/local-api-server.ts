@@ -36,7 +36,7 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
 
   app.get("/api/system/status", async (_req, res) => {
     const checkedAt = new Date().toISOString();
-    const statuses = orchestrator.listStatuses();
+    const statuses = await orchestrator.refreshStatuses();
     const publicIp = await resolvePublicIp();
     const totalMemory = os.totalmem();
     const freeMemory = os.freemem();
@@ -96,8 +96,9 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     });
   });
 
-  app.get("/api/projects/status", (_req, res) => {
-    res.json(orchestrator.listStatuses());
+  app.get("/api/projects/status", async (_req, res) => {
+    const statuses = await orchestrator.refreshStatuses();
+    res.json(statuses);
   });
 
   app.get("/api/projects/scan", async (req, res) => {

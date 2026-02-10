@@ -1,11 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { promisify } from "node:util";
 
 import { LogEvent, RuntimeStatus, StartSpec, StatusEvent, StreamKind } from "./types.js";
+import { isPidAlive, stopProcessByPid } from "./process-utils.js";
 
-const execFileAsync = promisify(execFile);
-const STOP_TIMEOUT_MS = 8000;
 const PARTIAL_LINE_FLUSH_MS = 700;
 
 interface RunningProcess {
@@ -106,23 +104,15 @@ export class ProcessSupervisor extends EventEmitter {
       return false;
     }
 
-    if (process.platform === "win32") {
-      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"]);
-      return true;
+    await stopProcessByPid(pid);
+    return true;
+  }
+
+  async stopPid(pid: number | undefined): Promise<boolean> {
+    if (!pid || !isPidAlive(pid)) {
+      return false;
     }
-
-    current.process.kill("SIGTERM");
-    const timeout = setTimeout(() => {
-      current.process.kill("SIGKILL");
-    }, STOP_TIMEOUT_MS);
-
-    await new Promise<void>((resolve) => {
-      current.process.once("exit", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-    });
-
+    await stopProcessByPid(pid);
     return true;
   }
 

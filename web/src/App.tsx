@@ -2,6 +2,8 @@ import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } fr
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 
+import { ActionFeedbackButton } from "@/components/action-feedback-button";
+import { FeedbackToastStack, type FeedbackToastItem, type FeedbackToastTone } from "@/components/feedback-toast-stack";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -107,6 +109,8 @@ interface SystemStatusPayload {
 
 const INITIAL_MESSAGE: ScanMessage = { text: "" };
 const GLOBAL_PROJECT_VALUE = "__global__";
+const TOAST_KEEP_MS = 2800;
+const TOAST_MAX = 5;
 
 export function App() {
   const [workspacePath, setWorkspacePath] = useState("");
@@ -122,6 +126,7 @@ export function App() {
   const [logText, setLogText] = useState("");
   const [systemStatus, setSystemStatus] = useState<SystemStatusPayload | null>(null);
   const [systemStatusError, setSystemStatusError] = useState<string | null>(null);
+  const [toastItems, setToastItems] = useState<FeedbackToastItem[]>([]);
   const [isDesktopShell, setIsDesktopShell] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
 
@@ -130,6 +135,9 @@ export function App() {
   const selectedProjectIdRef = useRef<string | null>(null);
   const logViewRef = useRef<HTMLDivElement>(null);
   const shouldStickLogBottomRef = useRef(true);
+  const toastSeedRef = useRef(1);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+  const lastToastRef = useRef<{ text: string; at: number } | null>(null);
 
   const projects = useMemo(() => {
     return Object.values(projectsById).sort((a, b) => a.name.localeCompare(b.name));
@@ -150,6 +158,45 @@ export function App() {
     [projects]
   );
 
+  const removeToast = useCallback((id: number) => {
+    setToastItems((previous) => previous.filter((item) => item.id !== id));
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+  }, []);
+
+  const pushToast = useCallback(
+    (text: string, tone: FeedbackToastTone) => {
+      const normalized = text.trim();
+      if (!normalized) {
+        return;
+      }
+
+      const now = Date.now();
+      const recent = lastToastRef.current;
+      if (recent && recent.text === normalized && now - recent.at < 900) {
+        return;
+      }
+      lastToastRef.current = { text: normalized, at: now };
+
+      const id = toastSeedRef.current;
+      toastSeedRef.current += 1;
+
+      setToastItems((previous) => {
+        const next = [...previous, { id, text: normalized, tone }];
+        return next.slice(Math.max(0, next.length - TOAST_MAX));
+      });
+
+      const timer = window.setTimeout(() => {
+        removeToast(id);
+      }, TOAST_KEEP_MS);
+      toastTimersRef.current.set(id, timer);
+    },
+    [removeToast]
+  );
+
   useEffect(() => {
     selectedProjectIdRef.current = selectedProjectId;
   }, [selectedProjectId]);
@@ -159,6 +206,30 @@ export function App() {
       logViewRef.current.scrollTop = logViewRef.current.scrollHeight;
     }
   }, [logText]);
+
+  useEffect(() => {
+    return () => {
+      for (const timer of toastTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      toastTimersRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const text = scanMessage.text.trim();
+    if (!text || text.endsWith("...")) {
+      return;
+    }
+    pushToast(text, scanMessage.error ? "error" : "success");
+  }, [pushToast, scanMessage]);
+
+  useEffect(() => {
+    if (!systemStatusError) {
+      return;
+    }
+    pushToast(systemStatusError, "error");
+  }, [pushToast, systemStatusError]);
 
   useEffect(() => {
     if (!isTauriDesktopEnvironment()) {
@@ -301,6 +372,7 @@ export function App() {
       }
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
     }
   }, [mergeProjects]);
 
@@ -320,6 +392,7 @@ export function App() {
       setSystemStatusError(null);
     } catch (error) {
       setSystemStatusError(normalizeError(error));
+      throw error;
     }
   }, []);
 
@@ -335,6 +408,7 @@ export function App() {
         await refreshStatuses();
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [focusProjectLogs, mergeProjects, refreshStatuses]
@@ -344,8 +418,9 @@ export function App() {
     async (projectPath: string) => {
       const trimmedPath = projectPath.trim();
       if (!trimmedPath) {
-        setScanMessage({ text: "请先输入项目路径。", error: true });
-        return;
+        const error = new Error("请先输入项目路径。");
+        setScanMessage({ text: error.message, error: true });
+        throw error;
       }
 
       try {
@@ -358,6 +433,7 @@ export function App() {
         setWorkspacePath(trimmedPath);
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [mergeProjects]
@@ -372,6 +448,7 @@ export function App() {
         await refreshStatuses();
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [refreshStatuses]
@@ -388,6 +465,7 @@ export function App() {
         await refreshStatuses();
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [focusProjectLogs, mergeProjects, refreshStatuses]
@@ -409,6 +487,7 @@ export function App() {
         setScanMessage({ text: `端口重检完成: ${runtime.name} 可用端口 ${runtime.port ?? "--"}` });
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [mergeProjects]
@@ -417,7 +496,7 @@ export function App() {
   const unregisterProject = useCallback(async (projectId: string, projectName: string) => {
     const confirmed = window.confirm(`确认移除项目「${projectName}」？\n仅从工具列表移除，不会删除源码文件。`);
     if (!confirmed) {
-      return;
+      return false;
     }
 
     try {
@@ -435,8 +514,10 @@ export function App() {
         setLogText("");
       }
       setScanMessage({ text: `已移除项目: ${projectName}` });
+      return true;
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
     }
   }, []);
 
@@ -447,6 +528,7 @@ export function App() {
         mergeProjects([runtime]);
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [mergeProjects]
@@ -455,8 +537,9 @@ export function App() {
   const scanWorkspace = useCallback(async () => {
     const trimmedPath = workspacePath.trim();
     if (!trimmedPath) {
-      setScanMessage({ text: "请先输入工作区路径。", error: true });
-      return;
+      const error = new Error("请先输入工作区路径。");
+      setScanMessage({ text: error.message, error: true });
+      throw error;
     }
 
     setScanMessage({ text: "扫描中..." });
@@ -469,6 +552,7 @@ export function App() {
       await loadScanHistory(setScanHistory);
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
     }
   }, [mergeProjects, workspacePath]);
 
@@ -480,12 +564,13 @@ export function App() {
       await loadScanHistory(setScanHistory);
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
     }
   }, []);
 
   const clearHistory = useCallback(async () => {
     if (!window.confirm("确认清空全部扫描历史？")) {
-      return;
+      return false;
     }
 
     try {
@@ -494,8 +579,10 @@ export function App() {
       });
       await loadScanHistory(setScanHistory);
       setScanMessage({ text: "扫描历史已清空。" });
+      return true;
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
     }
   }, []);
 
@@ -503,8 +590,9 @@ export function App() {
     const name = cmdName.trim();
     const commandLine = cmdLine.trim();
     if (!name || !commandLine) {
-      setScanMessage({ text: "常用命令名称和命令内容不能为空。", error: true });
-      return;
+      const error = new Error("常用命令名称和命令内容不能为空。");
+      setScanMessage({ text: error.message, error: true });
+      throw error;
     }
 
     try {
@@ -524,13 +612,14 @@ export function App() {
       setScanMessage({ text: `已添加常用命令: ${name}` });
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
     }
   }, [cmdDesc, cmdLine, cmdName, cmdProjectId, refreshCommonCommands]);
 
   const deleteCommonCommand = useCallback(
     async (id: number, name: string) => {
       if (!window.confirm(`确认删除常用命令「${name}」？`)) {
-        return;
+        return false;
       }
 
       try {
@@ -538,8 +627,10 @@ export function App() {
           method: "DELETE"
         });
         await refreshCommonCommands();
+        return true;
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [refreshCommonCommands]
@@ -549,15 +640,15 @@ export function App() {
     async (item: CommonCommand) => {
       const nextName = window.prompt("命令名称", item.name);
       if (nextName === null) {
-        return;
+        return false;
       }
       const nextCmd = window.prompt("命令内容", item.commandLine);
       if (nextCmd === null) {
-        return;
+        return false;
       }
       const nextDesc = window.prompt("描述（可留空）", item.description ?? "");
       if (nextDesc === null) {
-        return;
+        return false;
       }
 
       try {
@@ -570,8 +661,10 @@ export function App() {
           })
         });
         await refreshCommonCommands();
+        return true;
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [refreshCommonCommands]
@@ -586,6 +679,7 @@ export function App() {
         await refreshCommonCommands();
       } catch (error) {
         setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
       }
     },
     [refreshCommonCommands]
@@ -596,15 +690,15 @@ export function App() {
   }, [focusProjectLogs]);
 
   useEffect(() => {
-    void refreshStatuses();
+    void refreshStatuses().catch(() => undefined);
     void loadScanHistory(setScanHistory);
     void refreshCommonCommands();
-    void refreshSystemStatus();
+    void refreshSystemStatus().catch(() => undefined);
   }, [refreshStatuses, refreshCommonCommands, refreshSystemStatus]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void refreshSystemStatus();
+      void refreshSystemStatus().catch(() => undefined);
     }, 30000);
 
     return () => {
@@ -764,9 +858,19 @@ export function App() {
                   <CardTitle className="text-base text-slate-700">当前系统状态</CardTitle>
                   <CardDescription className="text-slate-500">主机资源、服务运行状态和公网 IP。</CardDescription>
                 </div>
-                <Button type="button" size="sm" variant="secondary" onClick={() => void refreshSystemStatus()}>
+                <ActionFeedbackButton
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loadingLabel="刷新中..."
+                  successLabel="已刷新"
+                  errorLabel="刷新失败"
+                  onAction={async () => {
+                    await refreshSystemStatus();
+                  }}
+                >
                   刷新状态
-                </Button>
+                </ActionFeedbackButton>
               </div>
             </CardHeader>
 
@@ -855,21 +959,34 @@ export function App() {
                 onChange={(event) => setWorkspacePath(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
-                    void scanWorkspace();
+                    void scanWorkspace().catch(() => undefined);
                   }
                 }}
                 placeholder="输入工作区或项目路径，例如: D:\\code\\workspace\\my-app"
               />
-              <Button type="button" onClick={() => void scanWorkspace()}>
+              <ActionFeedbackButton
+                type="button"
+                loadingLabel="扫描中..."
+                successLabel="扫描完成"
+                errorLabel="扫描失败"
+                onAction={async () => {
+                  await scanWorkspace();
+                }}
+              >
                 扫描
-              </Button>
-              <Button
+              </ActionFeedbackButton>
+              <ActionFeedbackButton
                 type="button"
                 variant="secondary"
-                onClick={() => void registerProject(workspacePath)}
+                loadingLabel="添加中..."
+                successLabel="已添加"
+                errorLabel="添加失败"
+                onAction={async () => {
+                  await registerProject(workspacePath);
+                }}
               >
                 添加
-              </Button>
+              </ActionFeedbackButton>
             </div>
 
             <p className={cn("text-sm", scanMessage.error ? "text-red-700" : "text-slate-600")}>
@@ -888,15 +1005,20 @@ export function App() {
 
               <div className="mt-3 space-y-3">
                 <div className="flex items-center justify-end">
-                  <Button
+                  <ActionFeedbackButton
                     type="button"
                     size="sm"
                     variant="secondary"
-                    onClick={() => void clearHistory()}
                     disabled={scanHistory.length === 0}
+                    loadingLabel="清空中..."
+                    successLabel="已清空"
+                    errorLabel="清空失败"
+                    onAction={async () => {
+                      return clearHistory();
+                    }}
                   >
                     清空
-                  </Button>
+                  </ActionFeedbackButton>
                 </div>
 
                 {scanHistory.length === 0 ? (
@@ -917,15 +1039,20 @@ export function App() {
                               {new Date(item.scannedAt).toLocaleString()} | depth {item.depth} | {item.foundCount} 项
                             </span>
                           </Button>
-                          <Button
+                          <ActionFeedbackButton
                             type="button"
                             variant="destructive"
                             size="sm"
                             className="h-10"
-                            onClick={() => void deleteHistoryItem(item.id)}
+                            loadingLabel="删除中..."
+                            successLabel="已删除"
+                            errorLabel="删除失败"
+                            onAction={async () => {
+                              await deleteHistoryItem(item.id);
+                            }}
                           >
                             删除
-                          </Button>
+                          </ActionFeedbackButton>
                         </div>
                       ))}
                     </div>
@@ -977,9 +1104,17 @@ export function App() {
                       ))}
                     </SelectContent>
                   </Select>
-                  <Button type="button" onClick={() => void addCommonCommand()}>
+                  <ActionFeedbackButton
+                    type="button"
+                    loadingLabel="提交中..."
+                    successLabel="已添加"
+                    errorLabel="提交失败"
+                    onAction={async () => {
+                      await addCommonCommand();
+                    }}
+                  >
                     添加命令
-                  </Button>
+                  </ActionFeedbackButton>
                 </div>
 
                 {commonCommands.length === 0 ? (
@@ -1003,25 +1138,45 @@ export function App() {
                           </div>
 
                           <div className="flex flex-wrap gap-2">
-                            <Button
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="secondary"
-                              onClick={() => void markCommonCommandUsed(item.id)}
+                              loadingLabel="标记中..."
+                              successLabel="已标记"
+                              errorLabel="标记失败"
+                              onAction={async () => {
+                                await markCommonCommandUsed(item.id);
+                              }}
                             >
                               已用
-                            </Button>
-                            <Button type="button" size="sm" variant="secondary" onClick={() => void editCommonCommand(item)}>
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              loadingLabel="保存中..."
+                              successLabel="已更新"
+                              errorLabel="更新失败"
+                              onAction={async () => {
+                                return editCommonCommand(item);
+                              }}
+                            >
                               编辑
-                            </Button>
-                            <Button
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="destructive"
-                              onClick={() => void deleteCommonCommand(item.id, item.name)}
+                              loadingLabel="删除中..."
+                              successLabel="已删除"
+                              errorLabel="删除失败"
+                              onAction={async () => {
+                                return deleteCommonCommand(item.id, item.name);
+                              }}
                             >
                               删除
-                            </Button>
+                            </ActionFeedbackButton>
                           </div>
                         </article>
                       ))}
@@ -1040,14 +1195,19 @@ export function App() {
                   <CardTitle className="text-base">项目列表</CardTitle>
                   <CardDescription>核心控制区，选择项目后右侧同步展示实时日志。</CardDescription>
                 </div>
-                <Button
+                <ActionFeedbackButton
                   type="button"
                   size="sm"
                   variant="secondary"
-                  onClick={() => void refreshStatuses()}
+                  loadingLabel="刷新中..."
+                  successLabel="已刷新"
+                  errorLabel="刷新失败"
+                  onAction={async () => {
+                    await refreshStatuses();
+                  }}
                 >
                   刷新状态
-                </Button>
+                </ActionFeedbackButton>
               </CardHeader>
 
             <CardContent>
@@ -1111,76 +1271,94 @@ export function App() {
                           </p>
 
                           <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
-                            <Button
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               disabled={isRunning}
-                              onClick={(event) => {
+                              loadingLabel="启动中..."
+                              successLabel="已触发"
+                              errorLabel="启动失败"
+                              onAction={async (event) => {
                                 event.stopPropagation();
-                                void startProject(project.path);
+                                await startProject(project.path);
                               }}
                             >
                               启动
-                            </Button>
-                            <Button
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="destructive"
                               disabled={!isRunning}
-                              onClick={(event) => {
+                              loadingLabel="停止中..."
+                              successLabel="已停止"
+                              errorLabel="停止失败"
+                              onAction={async (event) => {
                                 event.stopPropagation();
-                                void stopProject(project.id);
+                                await stopProject(project.id);
                               }}
                             >
                               停止
-                            </Button>
-                            <Button
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="secondary"
                               disabled={!isRunning}
-                              onClick={(event) => {
+                              loadingLabel="重启中..."
+                              successLabel="已重启"
+                              errorLabel="重启失败"
+                              onAction={async (event) => {
                                 event.stopPropagation();
-                                void restartProject(project.id);
+                                await restartProject(project.id);
                               }}
                             >
                               重启
-                            </Button>
-                            <Button
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="outline"
                               disabled={isRunning}
-                              onClick={(event) => {
+                              loadingLabel="检测中..."
+                              successLabel="端口已更新"
+                              errorLabel="检测失败"
+                              onAction={async (event) => {
                                 event.stopPropagation();
-                                void recheckProjectPort(project);
+                                await recheckProjectPort(project);
                               }}
                             >
                               重检端口
-                            </Button>
-                            <Button
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="outline"
                               disabled={!project.port}
-                              onClick={(event) => {
+                              loadingLabel="探活中..."
+                              successLabel="探活完成"
+                              errorLabel="探活失败"
+                              onAction={async (event) => {
                                 event.stopPropagation();
-                                void checkHealth(project.id);
+                                await checkHealth(project.id);
                               }}
                             >
                               探活
-                            </Button>
-                            <Button
+                            </ActionFeedbackButton>
+                            <ActionFeedbackButton
                               type="button"
                               size="sm"
                               variant="destructive"
-                              onClick={(event) => {
+                              loadingLabel="移除中..."
+                              successLabel="已移除"
+                              errorLabel="移除失败"
+                              onAction={async (event) => {
                                 event.stopPropagation();
-                                void unregisterProject(project.id, project.name);
+                                await unregisterProject(project.id, project.name);
                               }}
                             >
                               移除
-                            </Button>
+                            </ActionFeedbackButton>
                           </div>
                         </article>
                       );
@@ -1212,6 +1390,7 @@ export function App() {
           </section>
         </div>
       </CustomScrollbar>
+      <FeedbackToastStack items={toastItems} onClose={removeToast} />
     </div>
   );
 }

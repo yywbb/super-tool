@@ -3,7 +3,9 @@ import { EventEmitter } from "node:events";
 import { AdapterManager } from "./adapter-manager.js";
 import { probeHealth } from "./health-checker.js";
 import { LogBus } from "./log-bus.js";
+import { PidFileStore } from "./pid-file-store.js";
 import { resolveAvailablePort } from "./port-resolver.js";
+import { isPidAlive } from "./process-utils.js";
 import { ProcessSupervisor } from "./process-supervisor.js";
 import { ProjectDetector } from "./project-detector.js";
 import { StateStore } from "./state-store.js";
@@ -27,11 +29,13 @@ export class Orchestrator extends EventEmitter {
   private readonly logBus = new LogBus();
   private readonly supervisor = new ProcessSupervisor();
   private readonly store: StateStore;
+  private readonly pidStore: PidFileStore;
   private readonly healthIntervals = new Map<string, NodeJS.Timeout>();
 
   constructor(rootPath: string) {
     super();
     this.store = new StateStore(rootPath);
+    this.pidStore = new PidFileStore(rootPath);
     this.wireEvents();
   }
 
@@ -45,23 +49,8 @@ export class Orchestrator extends EventEmitter {
 
   async init(): Promise<void> {
     await this.store.init();
-
-    const recovered = this.store.list();
-    await Promise.all(
-      recovered.map(async (project) => {
-        if (project.status !== "stopped") {
-          const next: RuntimeProject = {
-            ...project,
-            status: "stopped",
-            pid: undefined,
-            stoppedAt: new Date().toISOString(),
-            lastError: "Recovered after tool restart",
-            healthStatus: "unknown"
-          };
-          await this.store.upsert(next);
-        }
-      })
-    );
+    await this.pidStore.init();
+    await this.refreshStatuses();
   }
 
   async scanProjects(rootPath: string, maxDepth = 3) {
@@ -75,6 +64,14 @@ export class Orchestrator extends EventEmitter {
   }
 
   listStatuses(): RuntimeProject[] {
+    return this.store.list();
+  }
+
+  async refreshStatuses(): Promise<RuntimeProject[]> {
+    const projects = this.store.list();
+    await Promise.all(
+      projects.map(async (project) => this.reconcileProjectStatus(project))
+    );
     return this.store.list();
   }
 
@@ -201,6 +198,7 @@ export class Orchestrator extends EventEmitter {
     }
 
     await this.store.remove(projectId);
+    await this.pidStore.remove(projectId);
     return true;
   }
 
@@ -208,7 +206,11 @@ export class Orchestrator extends EventEmitter {
     const absolutePath = normalizeProjectPath(projectPath);
     const existing = this.store.findByPath(absolutePath);
     if (existing && (existing.status === "running" || existing.status === "starting")) {
-      return existing;
+      await this.reconcileProjectStatus(existing);
+      const refreshed = this.store.get(existing.id);
+      if (refreshed && (refreshed.status === "running" || refreshed.status === "starting")) {
+        return refreshed;
+      }
     }
 
     const detected = await this.detector.detectProject(absolutePath);
@@ -242,6 +244,7 @@ export class Orchestrator extends EventEmitter {
     };
 
     await this.store.upsert(runtime);
+    await this.pidStore.remove(detected.id);
     this.supervisor.start(detected.id, prepared.startSpec);
     return runtime;
   }
@@ -252,8 +255,12 @@ export class Orchestrator extends EventEmitter {
       throw new Error(`Project ${projectId} not found`);
     }
 
-    await this.supervisor.stop(projectId);
+    const stoppedInMemory = await this.supervisor.stop(projectId);
+    if (!stoppedInMemory && current.pid) {
+      await this.supervisor.stopPid(current.pid);
+    }
     this.clearHealthInterval(projectId);
+    await this.pidStore.remove(projectId);
     const next: RuntimeProject = {
       ...current,
       status: "stopped",
@@ -262,6 +269,7 @@ export class Orchestrator extends EventEmitter {
       healthStatus: "unknown"
     };
     await this.store.upsert(next);
+    this.emit("status", next);
     return next;
   }
 
@@ -307,16 +315,22 @@ export class Orchestrator extends EventEmitter {
     };
 
     await this.store.upsert(next);
+    await this.pidStore.remove(projectId);
     this.supervisor.start(projectId, prepared.startSpec);
     return next;
   }
 
   async recheckProjectPort(projectPath: string): Promise<RuntimeProject> {
     const absolutePath = normalizeProjectPath(projectPath);
-    const existing = this.store.findByPath(absolutePath);
-    if (existing && (existing.status === "running" || existing.status === "starting")) {
-      throw new Error(`Project ${existing.id} is running. Use restart to re-check port occupancy.`);
+    const found = this.store.findByPath(absolutePath);
+    if (found && (found.status === "running" || found.status === "starting")) {
+      await this.reconcileProjectStatus(found);
+      const refreshed = this.store.get(found.id);
+      if (refreshed && (refreshed.status === "running" || refreshed.status === "starting")) {
+        throw new Error(`Project ${refreshed.id} is running. Use restart to re-check port occupancy.`);
+      }
     }
+    const existing = this.store.findByPath(absolutePath);
 
     const detected = await this.detector.detectProject(absolutePath);
     if (!detected) {
@@ -443,6 +457,20 @@ export class Orchestrator extends EventEmitter {
         this.clearHealthInterval(event.projectId);
       }
 
+      if ((event.status === "starting" || event.status === "running") && event.pid) {
+        await this.pidStore.write({
+          projectId: event.projectId,
+          pid: event.pid,
+          writtenAt: event.timestamp,
+          projectPath: next.path,
+          commandPreview: next.startSpec?.commandPreview
+        });
+      }
+
+      if (event.status === "stopped" || event.status === "error") {
+        await this.pidStore.remove(event.projectId);
+      }
+
       await this.store.upsert(next);
       this.emit("status", next);
 
@@ -452,6 +480,77 @@ export class Orchestrator extends EventEmitter {
         });
       }
     });
+  }
+
+  private async reconcileProjectStatus(project: RuntimeProject): Promise<void> {
+    const isActive = project.status === "running" || project.status === "starting";
+    if (!isActive) {
+      if (project.pid !== undefined) {
+        const next: RuntimeProject = {
+          ...project,
+          pid: undefined
+        };
+        await this.store.upsert(next);
+      }
+      await this.pidStore.remove(project.id);
+      this.clearHealthInterval(project.id);
+      return;
+    }
+
+    const pidFromFile = await this.pidStore.read(project.id);
+    const pid = pidFromFile?.pid ?? project.pid;
+    if (pid && isPidAlive(pid)) {
+      const runtimeManagedInMemory = Boolean(this.supervisor.getStartSpec(project.id));
+      const nextStatus = project.status === "starting" && !runtimeManagedInMemory
+        ? "running"
+        : project.status;
+
+      const needsRuntimeUpdate =
+        project.status !== nextStatus ||
+        project.pid !== pid ||
+        project.stoppedAt !== undefined ||
+        project.healthStatus === undefined;
+
+      const next: RuntimeProject = needsRuntimeUpdate
+        ? {
+          ...project,
+          status: nextStatus,
+          pid,
+          stoppedAt: undefined,
+          healthStatus: project.healthStatus ?? "unknown"
+        }
+        : project;
+
+      if (needsRuntimeUpdate) {
+        await this.store.upsert(next);
+        this.emit("status", next);
+      }
+
+      if (!pidFromFile || pidFromFile.pid !== pid) {
+        await this.pidStore.write({
+          projectId: next.id,
+          pid,
+          writtenAt: new Date().toISOString(),
+          projectPath: next.path,
+          commandPreview: next.startSpec?.commandPreview
+        });
+      }
+      this.ensureHealthInterval(project.id);
+      return;
+    }
+
+    const next: RuntimeProject = {
+      ...project,
+      status: "stopped",
+      pid: undefined,
+      stoppedAt: new Date().toISOString(),
+      lastError: "Process is no longer alive",
+      healthStatus: "unknown"
+    };
+    await this.store.upsert(next);
+    await this.pidStore.remove(project.id);
+    this.clearHealthInterval(project.id);
+    this.emit("status", next);
   }
 
   private async prepareStart(spec: StartSpec): Promise<PreparedStart> {
