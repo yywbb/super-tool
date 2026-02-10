@@ -1,0 +1,155 @@
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use tauri::Manager;
+
+const BACKEND_HOST: &str = "127.0.0.1";
+const START_PORT: u16 = 7777;
+const MAX_PORT_OFFSET: u16 = 30;
+
+struct BackendState {
+    child: Mutex<Option<Child>>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            if cfg!(debug_assertions) {
+                app.handle().plugin(
+                    tauri_plugin_log::Builder::default()
+                        .level(log::LevelFilter::Info)
+                        .build(),
+                )?;
+            }
+
+            let project_root = resolve_project_root()?;
+            let port = find_open_port(START_PORT, MAX_PORT_OFFSET)?;
+            let child = spawn_backend(&project_root, port)?;
+
+            app.manage(BackendState {
+                child: Mutex::new(Some(child)),
+            });
+
+            wait_for_backend(port, Duration::from_secs(20))?;
+            let backend_url = format!("http://{BACKEND_HOST}:{port}/");
+
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::External(backend_url.parse().map_err(std::io::Error::other)?),
+            )
+            .title("Super Tool Desktop")
+            .inner_size(1280.0, 840.0)
+            .min_inner_size(1080.0, 680.0)
+            .resizable(true)
+            .build()
+            .map_err(std::io::Error::other)?;
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to build tauri app");
+
+    app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            stop_backend(app_handle);
+        }
+    });
+}
+
+fn resolve_project_root() -> std::io::Result<PathBuf> {
+    let cwd = std::env::current_dir()?;
+    if cwd.join("dist").join("cli").join("main.js").exists() {
+        return Ok(cwd);
+    }
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    match manifest_dir.parent() {
+        Some(parent) => Ok(parent.to_path_buf()),
+        None => Err(std::io::Error::other("failed to resolve project root")),
+    }
+}
+
+fn find_open_port(start: u16, max_offset: u16) -> std::io::Result<u16> {
+    for offset in 0..=max_offset {
+        let candidate = start + offset;
+        if TcpListener::bind((BACKEND_HOST, candidate)).is_ok() {
+            return Ok(candidate);
+        }
+    }
+
+    Err(std::io::Error::other(format!(
+        "no open port found in range {start}..={}",
+        start + max_offset
+    )))
+}
+
+fn spawn_backend(project_root: &Path, port: u16) -> std::io::Result<Child> {
+    let server_entry = project_root.join("dist").join("cli").join("main.js");
+    if !server_entry.exists() {
+        return Err(std::io::Error::other(format!(
+            "backend entry missing: {}. run `npm run build:server` first.",
+            server_entry.display()
+        )));
+    }
+
+    let mut command = Command::new("node");
+    command
+        .arg(server_entry)
+        .arg("serve")
+        .arg("--host")
+        .arg(BACKEND_HOST)
+        .arg("--port")
+        .arg(port.to_string())
+        .current_dir(project_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    command.spawn()
+}
+
+fn wait_for_backend(port: u16, timeout: Duration) -> std::io::Result<()> {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if TcpStream::connect((BACKEND_HOST, port)).is_ok() {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(120));
+    }
+
+    Err(std::io::Error::other(
+        "backend failed to start within timeout",
+    ))
+}
+
+fn stop_backend(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<BackendState>() {
+        let mut locked = match state.child.lock() {
+            Ok(guard) => guard,
+            Err(_) => return,
+        };
+
+        let Some(mut child) = locked.take() else {
+            return;
+        };
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}

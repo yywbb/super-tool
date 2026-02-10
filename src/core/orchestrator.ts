@@ -1,0 +1,472 @@
+import { EventEmitter } from "node:events";
+
+import { AdapterManager } from "./adapter-manager.js";
+import { probeHealth } from "./health-checker.js";
+import { LogBus } from "./log-bus.js";
+import { resolveAvailablePort } from "./port-resolver.js";
+import { ProcessSupervisor } from "./process-supervisor.js";
+import { ProjectDetector } from "./project-detector.js";
+import { runPreflightChecks } from "./preflight.js";
+import { StateStore } from "./state-store.js";
+import { CommonCommand, LogEvent, RuntimeProject, ScanHistoryEntry, StartSpec, StatusEvent } from "./types.js";
+import { normalizeProjectPath } from "./utils.js";
+
+const HEALTH_POLL_MS = 10000;
+
+interface PreparedStart {
+  startSpec: StartSpec;
+  desiredPort?: number;
+  selectedPort?: number;
+  autoAdjusted?: boolean;
+}
+
+export class Orchestrator extends EventEmitter {
+  private readonly detector = new ProjectDetector();
+  private readonly adapters = new AdapterManager();
+  private readonly logBus = new LogBus();
+  private readonly supervisor = new ProcessSupervisor();
+  private readonly store: StateStore;
+  private readonly healthIntervals = new Map<string, NodeJS.Timeout>();
+
+  constructor(rootPath: string) {
+    super();
+    this.store = new StateStore(rootPath);
+    this.wireEvents();
+  }
+
+  async init(): Promise<void> {
+    await this.store.init();
+
+    const recovered = this.store.list();
+    await Promise.all(
+      recovered.map(async (project) => {
+        if (project.status !== "stopped") {
+          const next: RuntimeProject = {
+            ...project,
+            status: "stopped",
+            pid: undefined,
+            stoppedAt: new Date().toISOString(),
+            lastError: "Recovered after tool restart",
+            healthStatus: "unknown"
+          };
+          await this.store.upsert(next);
+        }
+      })
+    );
+  }
+
+  async scanProjects(rootPath: string, maxDepth = 3) {
+    const absoluteRoot = normalizeProjectPath(rootPath);
+    const projects = await this.detector.scanProjects(absoluteRoot, maxDepth);
+    await this.store.saveScanHistory(absoluteRoot, maxDepth, projects);
+    return projects;
+  }
+
+  listStatuses(): RuntimeProject[] {
+    return this.store.list();
+  }
+
+  getProject(projectId: string): RuntimeProject | undefined {
+    return this.store.get(projectId);
+  }
+
+  listScanHistory(limit = 20): ScanHistoryEntry[] {
+    return this.store.listScanHistory(limit);
+  }
+
+  listCommonCommands(projectId?: string): CommonCommand[] {
+    return this.store.listCommonCommands(projectId);
+  }
+
+  async createCommonCommand(input: {
+    name: string;
+    commandLine: string;
+    projectId?: string;
+    description?: string;
+  }): Promise<CommonCommand> {
+    const name = input.name.trim();
+    const commandLine = input.commandLine.trim();
+    if (!name) {
+      throw new Error("command name is required");
+    }
+    if (!commandLine) {
+      throw new Error("command line is required");
+    }
+
+    if (input.projectId && !this.store.get(input.projectId)) {
+      throw new Error(`project ${input.projectId} not found`);
+    }
+
+    return this.store.createCommonCommand({
+      name,
+      commandLine,
+      projectId: input.projectId,
+      description: input.description?.trim() || undefined
+    });
+  }
+
+  async updateCommonCommand(
+    id: number,
+    patch: Partial<{
+      name: string;
+      commandLine: string;
+      projectId: string | null;
+      description: string | null;
+    }>
+  ): Promise<CommonCommand | undefined> {
+    const normalizedName = patch.name?.trim();
+    const normalizedCommandLine = patch.commandLine?.trim();
+    if (patch.name !== undefined && !normalizedName) {
+      throw new Error("command name cannot be empty");
+    }
+    if (patch.commandLine !== undefined && !normalizedCommandLine) {
+      throw new Error("command line cannot be empty");
+    }
+
+    if (patch.projectId && !this.store.get(patch.projectId)) {
+      throw new Error(`project ${patch.projectId} not found`);
+    }
+
+    return this.store.updateCommonCommand(id, {
+      name: normalizedName,
+      commandLine: normalizedCommandLine,
+      projectId: patch.projectId,
+      description: patch.description
+    });
+  }
+
+  async useCommonCommand(id: number): Promise<CommonCommand | undefined> {
+    return this.store.updateCommonCommand(id, {
+      lastUsedAt: new Date().toISOString(),
+      incrementUseCount: true
+    });
+  }
+
+  async deleteCommonCommand(id: number): Promise<boolean> {
+    return this.store.deleteCommonCommand(id);
+  }
+
+  async deleteScanHistory(historyId: number): Promise<boolean> {
+    return this.store.deleteScanHistoryById(historyId);
+  }
+
+  async clearScanHistory(workspacePath?: string): Promise<number> {
+    const normalized = workspacePath ? normalizeProjectPath(workspacePath) : undefined;
+    return this.store.clearScanHistory(normalized);
+  }
+
+  async registerProject(projectPath: string): Promise<RuntimeProject> {
+    const absolutePath = normalizeProjectPath(projectPath);
+    const existing = this.store.findByPath(absolutePath);
+    if (existing) {
+      return existing;
+    }
+
+    const detected = await this.detector.detectProject(absolutePath);
+    if (!detected) {
+      throw new Error(`Could not detect project type at ${absolutePath}`);
+    }
+
+    const runtime: RuntimeProject = {
+      ...detected,
+      status: "stopped",
+      healthStatus: "unknown",
+      stoppedAt: new Date().toISOString()
+    };
+    await this.store.upsert(runtime);
+    return runtime;
+  }
+
+  async unregisterProject(projectId: string): Promise<boolean> {
+    const current = this.store.get(projectId);
+    if (!current) {
+      return false;
+    }
+
+    if (current.status === "running" || current.status === "starting") {
+      await this.stopProject(projectId);
+    }
+
+    await this.store.remove(projectId);
+    return true;
+  }
+
+  async startProject(projectPath: string): Promise<RuntimeProject> {
+    const absolutePath = normalizeProjectPath(projectPath);
+    const existing = this.store.findByPath(absolutePath);
+    if (existing && (existing.status === "running" || existing.status === "starting")) {
+      return existing;
+    }
+
+    const detected = await this.detector.detectProject(absolutePath);
+    if (!detected) {
+      throw new Error(`Could not detect project type at ${absolutePath}`);
+    }
+
+    const preflight = await runPreflightChecks(detected);
+    if (!preflight.ok) {
+      throw new Error(`Preflight failed: missing ${preflight.missing.join(", ")}`);
+    }
+
+    const adapter = this.adapters.resolve(detected);
+    const rawStartSpec = await adapter.buildStartSpec(detected);
+    const prepared = await this.prepareStart(rawStartSpec);
+
+    const runtime: RuntimeProject = {
+      ...detected,
+      status: "starting",
+      port: prepared.selectedPort,
+      desiredPort: prepared.desiredPort,
+      portAutoAdjusted: prepared.autoAdjusted,
+      startedAt: new Date().toISOString(),
+      stoppedAt: undefined,
+      lastExitCode: undefined,
+      lastError: undefined,
+      healthStatus: "unknown",
+      healthCheckUrl: this.buildHealthCheckUrl(prepared.selectedPort, prepared.startSpec.healthPaths),
+      healthCheckedAt: undefined,
+      healthError: undefined,
+      startSpec: prepared.startSpec
+    };
+
+    await this.store.upsert(runtime);
+    this.supervisor.start(detected.id, prepared.startSpec);
+    return runtime;
+  }
+
+  async stopProject(projectId: string): Promise<RuntimeProject> {
+    const current = this.store.get(projectId);
+    if (!current) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+
+    await this.supervisor.stop(projectId);
+    this.clearHealthInterval(projectId);
+    const next: RuntimeProject = {
+      ...current,
+      status: "stopped",
+      pid: undefined,
+      stoppedAt: new Date().toISOString(),
+      healthStatus: "unknown"
+    };
+    await this.store.upsert(next);
+    return next;
+  }
+
+  async restartProject(projectId: string): Promise<RuntimeProject> {
+    const current = this.store.get(projectId);
+    if (!current) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+
+    if (current.status === "running" || current.status === "starting") {
+      await this.stopProject(projectId);
+    }
+
+    const detected = await this.detector.detectProject(current.path);
+    if (!detected) {
+      throw new Error(`Could not redetect project at ${current.path}`);
+    }
+
+    const adapter = this.adapters.resolve(detected);
+    const rawStartSpec = await adapter.buildStartSpec(detected);
+    const prepared = await this.prepareStart(rawStartSpec);
+
+    const next: RuntimeProject = {
+      ...current,
+      ...detected,
+      status: "starting",
+      port: prepared.selectedPort,
+      desiredPort: prepared.desiredPort,
+      portAutoAdjusted: prepared.autoAdjusted,
+      startedAt: new Date().toISOString(),
+      stoppedAt: undefined,
+      lastError: undefined,
+      lastExitCode: undefined,
+      healthStatus: "unknown",
+      healthCheckUrl: this.buildHealthCheckUrl(prepared.selectedPort, prepared.startSpec.healthPaths),
+      healthCheckedAt: undefined,
+      healthError: undefined,
+      startSpec: prepared.startSpec
+    };
+
+    await this.store.upsert(next);
+    this.supervisor.start(projectId, prepared.startSpec);
+    return next;
+  }
+
+  getLogs(projectId: string, lines = 200): LogEvent[] {
+    return this.logBus.getRecent(projectId, lines);
+  }
+
+  async close(): Promise<void> {
+    for (const [projectId] of this.healthIntervals.entries()) {
+      this.clearHealthInterval(projectId);
+    }
+    await this.store.close();
+  }
+
+  async checkProjectHealth(projectId: string): Promise<RuntimeProject> {
+    const current = this.store.get(projectId);
+    if (!current) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+
+    if ((current.status !== "running" && current.status !== "starting") || !current.port) {
+      const notRunning: RuntimeProject = {
+        ...current,
+        healthStatus: "unknown",
+        healthCheckedAt: new Date().toISOString(),
+        healthError: current.status === "error" ? current.lastError : undefined
+      };
+      await this.store.upsert(notRunning);
+      this.emit("status", notRunning);
+      return notRunning;
+    }
+
+    const probe = await probeHealth(current.port, this.resolveHealthPaths(current));
+    const next: RuntimeProject = {
+      ...current,
+      healthStatus: probe.status,
+      healthCheckedAt: probe.checkedAt,
+      healthCheckUrl: probe.activeUrl ?? this.buildHealthCheckUrl(current.port, this.resolveHealthPaths(current)),
+      healthError: probe.error
+    };
+
+    await this.store.upsert(next);
+    this.emit("status", next);
+    return next;
+  }
+
+  private wireEvents(): void {
+    this.supervisor.on("log", (event: LogEvent) => {
+      this.logBus.publish(event);
+      this.emit("log", event);
+    });
+
+    this.supervisor.on("status", async (event: StatusEvent) => {
+      const current = this.store.get(event.projectId);
+      if (!current) {
+        return;
+      }
+
+      const next: RuntimeProject = {
+        ...current,
+        status: event.status,
+        pid: event.pid ?? current.pid,
+        port: event.port ?? current.port,
+        lastExitCode: event.exitCode ?? current.lastExitCode,
+        lastError: event.error ?? current.lastError
+      };
+
+      if (event.port) {
+        next.healthCheckUrl = this.buildHealthCheckUrl(event.port, this.resolveHealthPaths(next));
+      }
+
+      if (event.status === "running") {
+        next.startedAt = current.startedAt ?? event.timestamp;
+        next.stoppedAt = undefined;
+        this.ensureHealthInterval(event.projectId);
+      }
+
+      if (event.status === "stopped" || event.status === "error") {
+        next.stoppedAt = event.timestamp;
+        next.pid = undefined;
+        next.healthStatus = event.status === "error" ? "unhealthy" : "unknown";
+        if (event.status === "error") {
+          next.healthError = event.error ?? current.lastError;
+        }
+        this.clearHealthInterval(event.projectId);
+      }
+
+      await this.store.upsert(next);
+      this.emit("status", next);
+
+      if (next.status === "running" && next.port) {
+        void this.checkProjectHealth(next.id).catch(() => {
+          // Health check failures are reflected as unhealthy in polling flow.
+        });
+      }
+    });
+  }
+
+  private async prepareStart(spec: StartSpec): Promise<PreparedStart> {
+    const config = spec.portConfig;
+    if (!config) {
+      return { startSpec: spec };
+    }
+
+    const resolved = await resolveAvailablePort(config.preferredPort);
+    const nextEnv = {
+      ...(spec.env ?? {})
+    };
+    for (const key of config.envKeys ?? []) {
+      nextEnv[key] = String(resolved.selectedPort);
+    }
+
+    const nextArgs = [...spec.args];
+    if (config.argTemplate && config.argTemplate.length > 0) {
+      const tokens = config.argTemplate.map((token) => token === "{port}" ? String(resolved.selectedPort) : token);
+      nextArgs.push(...tokens);
+    }
+
+    const rendered = {
+      ...spec,
+      args: nextArgs,
+      env: nextEnv,
+      commandPreview: `${spec.command} ${nextArgs.join(" ")}`
+    };
+
+    return {
+      startSpec: rendered,
+      desiredPort: resolved.desiredPort,
+      selectedPort: resolved.selectedPort,
+      autoAdjusted: resolved.autoAdjusted
+    };
+  }
+
+  private ensureHealthInterval(projectId: string): void {
+    if (this.healthIntervals.has(projectId)) {
+      return;
+    }
+
+    const handle = setInterval(() => {
+      void this.checkProjectHealth(projectId).catch(() => {
+        // Keep interval alive even when probe fails.
+      });
+    }, HEALTH_POLL_MS);
+    handle.unref();
+    this.healthIntervals.set(projectId, handle);
+  }
+
+  private clearHealthInterval(projectId: string): void {
+    const current = this.healthIntervals.get(projectId);
+    if (!current) {
+      return;
+    }
+    clearInterval(current);
+    this.healthIntervals.delete(projectId);
+  }
+
+  private resolveHealthPaths(project: RuntimeProject): string[] {
+    const fromSpec = project.startSpec?.healthPaths;
+    if (fromSpec && fromSpec.length > 0) {
+      return fromSpec;
+    }
+
+    if (project.type === "java") {
+      return ["/actuator/health", "/health", "/"];
+    }
+    return ["/"];
+  }
+
+  private buildHealthCheckUrl(port?: number, paths?: string[]): string | undefined {
+    if (!port) {
+      return undefined;
+    }
+
+    const candidates = paths && paths.length > 0 ? paths : ["/"];
+    const first = candidates[0].startsWith("/") ? candidates[0] : `/${candidates[0]}`;
+    return `http://127.0.0.1:${port}${first}`;
+  }
+}

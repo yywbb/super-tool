@@ -1,0 +1,42 @@
+{
+  "name": "super-tool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Super tool MVP: start and manage Java, Vue, and React projects with CLI + GUI.",
+  "type": "module",
+  "bin": {
+    "super-tool": "dist/cli/main.js"
+  },
+  "scripts": {
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "tsc -p tsconfig.json",
+    "build:web": "vite build --config web/vite.config.ts",
+    "dev": "tsx src/cli/main.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "serve": "tsx src/cli/main.ts serve",
+    "start": "node dist/cli/main.js serve",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build"
+  },
+  "dependencies": {
+    "commander": "^13.1.0",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.13.1",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "@types/ws": "^8.5.14",
+    "@vitejs/plugin-react-swc": "^4.2.3",
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.2",
+    "vite": "^7.3.1"
+  }
+}
