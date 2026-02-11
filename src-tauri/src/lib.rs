@@ -6,7 +6,17 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 use tauri::Manager;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+#[cfg(windows)]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 
 const BACKEND_HOST: &str = "127.0.0.1";
 const START_PORT: u16 = 7777;
@@ -15,6 +25,14 @@ const MAX_PORT_OFFSET: u16 = 30;
 struct BackendState {
     child: Mutex<Option<Child>>,
     port: u16,
+    #[cfg(windows)]
+    _job: Option<WindowsJob>,
+}
+
+struct SpawnedBackend {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<WindowsJob>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -31,11 +49,13 @@ pub fn run() {
 
             let project_root = resolve_project_root()?;
             let port = find_open_port(START_PORT, MAX_PORT_OFFSET)?;
-            let child = spawn_backend(&project_root, port)?;
+            let launched = spawn_backend(&project_root, port)?;
 
             app.manage(BackendState {
-                child: Mutex::new(Some(child)),
+                child: Mutex::new(Some(launched.child)),
                 port,
+                #[cfg(windows)]
+                _job: launched.job,
             });
 
             wait_for_backend(port, Duration::from_secs(20))?;
@@ -96,7 +116,7 @@ fn find_open_port(start: u16, max_offset: u16) -> std::io::Result<u16> {
     )))
 }
 
-fn spawn_backend(project_root: &Path, port: u16) -> std::io::Result<Child> {
+fn spawn_backend(project_root: &Path, port: u16) -> std::io::Result<SpawnedBackend> {
     let server_entry = project_root.join("dist").join("cli").join("main.js");
     if !server_entry.exists() {
         return Err(std::io::Error::other(format!(
@@ -125,7 +145,24 @@ fn spawn_backend(project_root: &Path, port: u16) -> std::io::Result<Child> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    command.spawn()
+    let child = command.spawn()?;
+
+    #[cfg(windows)]
+    let job = match WindowsJob::new_kill_on_close()
+        .and_then(|job| job.assign_process(&child).map(|()| job))
+    {
+        Ok(job) => Some(job),
+        Err(error) => {
+            eprintln!("warning: failed to enable crash-safe backend cleanup: {error}");
+            None
+        }
+    };
+
+    Ok(SpawnedBackend {
+        child,
+        #[cfg(windows)]
+        job,
+    })
 }
 
 fn wait_for_backend(port: u16, timeout: Duration) -> std::io::Result<()> {
@@ -218,5 +255,65 @@ fn force_kill_backend_tree(child: &mut Child) -> std::io::Result<()> {
     {
         child.kill()?;
         Ok(())
+    }
+}
+
+#[cfg(windows)]
+struct WindowsJob {
+    handle: usize,
+}
+
+#[cfg(windows)]
+impl WindowsJob {
+    fn new_kill_on_close() -> std::io::Result<Self> {
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        let handle_for_call = handle;
+        let status = unsafe {
+            SetInformationJobObject(
+                handle_for_call,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if status == 0 {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return Err(std::io::Error::last_os_error());
+        }
+
+        Ok(Self {
+            handle: handle as usize,
+        })
+    }
+
+    fn assign_process(&self, child: &Child) -> std::io::Result<()> {
+        let job_handle = self.handle as HANDLE;
+        let process_handle = child.as_raw_handle() as HANDLE;
+        let status = unsafe { AssignProcessToJobObject(job_handle, process_handle) };
+        if status == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJob {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            let handle = self.handle as HANDLE;
+            unsafe {
+                CloseHandle(handle);
+            }
+        }
     }
 }

@@ -5,11 +5,21 @@ import { probeHealth } from "./health-checker.js";
 import { LogBus } from "./log-bus.js";
 import { PidFileStore } from "./pid-file-store.js";
 import { resolveAvailablePort } from "./port-resolver.js";
-import { isPidAlive } from "./process-utils.js";
+import { inspectListeningProcessesByPort, isPidAlive, stopProcessesByPort } from "./process-utils.js";
 import { ProcessSupervisor } from "./process-supervisor.js";
 import { ProjectDetector } from "./project-detector.js";
 import { StateStore } from "./state-store.js";
-import { CommonCommand, LogEvent, ProjectInfo, RuntimeProject, ScanHistoryEntry, StartSpec, StatusEvent } from "./types.js";
+import {
+  CommonCommand,
+  InspectPortProcessResult,
+  LogEvent,
+  ProjectInfo,
+  RuntimeProject,
+  ScanHistoryEntry,
+  StartSpec,
+  StatusEvent,
+  StopPortProcessResult
+} from "./types.js";
 import { normalizeProjectPath } from "./utils.js";
 import { ProjectAdapter } from "./adapters/base.js";
 import { ProjectRecognizer } from "./recognizers/base.js";
@@ -373,6 +383,30 @@ export class Orchestrator extends EventEmitter {
     return next;
   }
 
+  async inspectPortProcess(projectId: string): Promise<InspectPortProcessResult> {
+    const prepared = await this.resolveProjectForPortProcessAction(projectId);
+    const processes = await inspectListeningProcessesByPort(prepared.targetPort);
+    return {
+      project: prepared.project,
+      port: prepared.targetPort,
+      processes
+    };
+  }
+
+  async stopPortProcess(projectId: string): Promise<StopPortProcessResult> {
+    const prepared = await this.resolveProjectForPortProcessAction(projectId);
+    const result = await stopProcessesByPort(prepared.targetPort);
+    await this.refreshStatuses();
+    const rechecked = await this.recheckProjectPort(prepared.project.path);
+
+    return {
+      project: rechecked,
+      port: prepared.targetPort,
+      occupiedPids: result.occupiedPids,
+      stoppedPids: result.stoppedPids
+    };
+  }
+
   getLogs(projectId: string, lines = 200): LogEvent[] {
     return this.logBus.getRecent(projectId, lines);
   }
@@ -708,6 +742,32 @@ export class Orchestrator extends EventEmitter {
     const candidates = paths && paths.length > 0 ? paths : ["/"];
     const first = candidates[0].startsWith("/") ? candidates[0] : `/${candidates[0]}`;
     return `http://127.0.0.1:${port}${first}`;
+  }
+
+  private async resolveProjectForPortProcessAction(projectId: string): Promise<{
+    project: RuntimeProject;
+    targetPort: number;
+  }> {
+    const current = this.store.get(projectId);
+    if (!current) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+
+    await this.reconcileProjectStatus(current);
+    const refreshedCurrent = this.store.get(projectId) ?? current;
+    if (refreshedCurrent.status === "running" || refreshedCurrent.status === "starting") {
+      throw new Error(`Project ${projectId} is running. Stop it before disabling port process.`);
+    }
+
+    const targetPort = refreshedCurrent.desiredPort ?? refreshedCurrent.port;
+    if (!targetPort) {
+      throw new Error(`Project ${projectId} has no resolved port. Re-check port first.`);
+    }
+
+    return {
+      project: refreshedCurrent,
+      targetPort
+    };
   }
 }
 

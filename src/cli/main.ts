@@ -283,6 +283,18 @@ program
   });
 
 program
+  .command("port-stop-process")
+  .description("Stop listening process occupying a project's resolved port")
+  .argument("<id>", "Project id")
+  .action(async (projectId: string, _options: unknown, command: Command) => {
+    const api = getApiUrl(command);
+    const result = await apiRequest(`${api}/api/projects/${projectId}/port/stop-process`, {
+      method: "POST"
+    });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  });
+
+program
   .command("status")
   .description("List project runtime statuses")
   .action(async (_options: unknown, command: Command) => {

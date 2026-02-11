@@ -23,6 +23,17 @@ import { cn } from "@/lib/utils";
 type RuntimeStatus = "stopped" | "starting" | "running" | "error";
 type HealthStatus = "unknown" | "healthy" | "unhealthy";
 type StreamKind = "stdout" | "stderr";
+type ProjectStatusFilter = RuntimeStatus | "all";
+
+const PROJECT_ROW_HEIGHT = 76;
+const PROJECT_LIST_OVERSCAN = 8;
+const PROJECT_STATUS_OPTIONS: Array<{ value: ProjectStatusFilter; label: string }> = [
+  { value: "all", label: "全部状态" },
+  { value: "running", label: "运行中" },
+  { value: "starting", label: "启动中" },
+  { value: "stopped", label: "已停止" },
+  { value: "error", label: "异常" }
+];
 
 interface RuntimeProject {
   id: string;
@@ -35,6 +46,25 @@ interface RuntimeProject {
   portAutoAdjusted?: boolean;
   healthStatus?: HealthStatus;
   healthCheckUrl?: string;
+}
+
+interface PortProcessInfo {
+  pid: number;
+  name?: string;
+  commandLine?: string;
+}
+
+interface InspectPortProcessResult {
+  project: RuntimeProject;
+  port: number;
+  processes: PortProcessInfo[];
+}
+
+interface StopPortProcessResult {
+  project: RuntimeProject;
+  port: number;
+  occupiedPids: number[];
+  stoppedPids: number[];
 }
 
 interface LogEvent {
@@ -125,6 +155,12 @@ export function App() {
   const [cmdProjectId, setCmdProjectId] = useState("");
   const [projectsById, setProjectsById] = useState<Record<string, RuntimeProject>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [projectKeyword, setProjectKeyword] = useState("");
+  const [projectStatusFilter, setProjectStatusFilter] = useState<ProjectStatusFilter>("all");
+  const [projectTypeFilter, setProjectTypeFilter] = useState("all");
+  const [showIssueOnly, setShowIssueOnly] = useState(false);
+  const [projectListScrollTop, setProjectListScrollTop] = useState(0);
+  const [projectListViewportHeight, setProjectListViewportHeight] = useState(0);
   const [logText, setLogText] = useState("");
   const [systemStatus, setSystemStatus] = useState<SystemStatusPayload | null>(null);
   const [systemStatusError, setSystemStatusError] = useState<string | null>(null);
@@ -135,6 +171,7 @@ export function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const selectedProjectIdRef = useRef<string | null>(null);
+  const projectListRef = useRef<HTMLDivElement>(null);
   const logViewRef = useRef<HTMLDivElement>(null);
   const shouldStickLogBottomRef = useRef(true);
   const toastSeedRef = useRef(1);
@@ -159,6 +196,54 @@ export function App() {
       }, 0),
     [projects]
   );
+  const projectTypeOptions = useMemo(() => {
+    const bucket = new Set<string>();
+    for (const item of projects) {
+      const type = item.type.trim();
+      if (type) {
+        bucket.add(type);
+      }
+    }
+    return [...bucket].sort((a, b) => a.localeCompare(b));
+  }, [projects]);
+  const filteredProjects = useMemo(() => {
+    const keyword = projectKeyword.trim().toLowerCase();
+    return projects.filter((project) => {
+      if (projectStatusFilter !== "all" && (project.status ?? "stopped") !== projectStatusFilter) {
+        return false;
+      }
+      if (projectTypeFilter !== "all" && project.type !== projectTypeFilter) {
+        return false;
+      }
+      if (showIssueOnly) {
+        const status = project.status ?? "stopped";
+        const health = project.healthStatus ?? "unknown";
+        const isIssue = status === "error" || health === "unhealthy";
+        if (!isIssue) {
+          return false;
+        }
+      }
+      if (!keyword) {
+        return true;
+      }
+
+      const searchable = `${project.name} ${project.path} ${project.id} ${project.type}`.toLowerCase();
+      return searchable.includes(keyword);
+    });
+  }, [projectKeyword, projectStatusFilter, projectTypeFilter, projects, showIssueOnly]);
+  const projectListTotalHeight = filteredProjects.length * PROJECT_ROW_HEIGHT;
+  const projectListStartIndex = useMemo(() => {
+    return Math.max(0, Math.floor(projectListScrollTop / PROJECT_ROW_HEIGHT) - PROJECT_LIST_OVERSCAN);
+  }, [projectListScrollTop]);
+  const projectListEndIndex = useMemo(() => {
+    const viewport = Math.max(projectListViewportHeight, PROJECT_ROW_HEIGHT);
+    const visibleCount = Math.ceil(viewport / PROJECT_ROW_HEIGHT) + PROJECT_LIST_OVERSCAN * 2;
+    return Math.min(filteredProjects.length, projectListStartIndex + visibleCount);
+  }, [filteredProjects.length, projectListStartIndex, projectListViewportHeight]);
+  const virtualizedProjects = useMemo(() => {
+    return filteredProjects.slice(projectListStartIndex, projectListEndIndex);
+  }, [filteredProjects, projectListEndIndex, projectListStartIndex]);
+  const projectListOffsetY = projectListStartIndex * PROJECT_ROW_HEIGHT;
 
   const removeToast = useCallback((id: number) => {
     setToastItems((previous) => previous.filter((item) => item.id !== id));
@@ -210,6 +295,27 @@ export function App() {
   }, [logText]);
 
   useEffect(() => {
+    const element = projectListRef.current;
+    if (!element) {
+      return;
+    }
+
+    const syncHeight = () => {
+      setProjectListViewportHeight(element.clientHeight);
+    };
+    syncHeight();
+
+    const observer = new ResizeObserver(() => {
+      syncHeight();
+    });
+    observer.observe(element);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [filteredProjects.length]);
+
+  useEffect(() => {
     return () => {
       for (const timer of toastTimersRef.current.values()) {
         window.clearTimeout(timer);
@@ -217,6 +323,15 @@ export function App() {
       toastTimersRef.current.clear();
     };
   }, []);
+
+  useEffect(() => {
+    const element = projectListRef.current;
+    if (!element) {
+      return;
+    }
+    element.scrollTop = 0;
+    setProjectListScrollTop(0);
+  }, [projectKeyword, projectStatusFilter, projectTypeFilter, showIssueOnly]);
 
   useEffect(() => {
     const text = scanMessage.text.trim();
@@ -493,6 +608,58 @@ export function App() {
       }
     },
     [mergeProjects]
+  );
+
+  const stopProjectPortProcess = useCallback(
+    async (project: RuntimeProject) => {
+      const targetPort = project.desiredPort ?? project.port;
+      if (!targetPort) {
+        const error = new Error("当前项目尚未识别到端口，请先执行“重检端口”。");
+        setScanMessage({ text: error.message, error: true });
+        throw error;
+      }
+
+      try {
+        const inspectResult = await requestJson<InspectPortProcessResult>(`/api/projects/${project.id}/port/processes`);
+        mergeProjects([inspectResult.project]);
+        if (inspectResult.processes.length === 0) {
+          await recheckProjectPort(inspectResult.project);
+          setScanMessage({ text: `端口 :${inspectResult.port} 当前无监听进程，已自动重检。` });
+          return true;
+        }
+
+        const confirmed = await modal.confirm({
+          title: "停用端口进程",
+          description: buildPortProcessConfirmDescription(inspectResult.port, inspectResult.processes),
+          confirmLabel: "停用",
+          destructive: true,
+        });
+        if (!confirmed) {
+          return false;
+        }
+
+        const result = await requestJson<StopPortProcessResult>(`/api/projects/${project.id}/port/stop-process`, {
+          method: "POST"
+        });
+        mergeProjects([result.project]);
+        if (result.stoppedPids.length > 0) {
+          const desiredPort = result.project.desiredPort ?? result.project.port;
+          const adjustedText = desiredPort && result.project.portAutoAdjusted
+            ? `，重检后自动避让到 :${result.project.port ?? "--"}`
+            : "，重检后端口可用";
+          setScanMessage({
+            text: `已停用端口 :${result.port} 进程 PID: ${result.stoppedPids.join(", ")}${adjustedText}`
+          });
+          return true;
+        }
+        setScanMessage({ text: `端口 :${result.port} 当前无监听进程，已自动重检。` });
+        return true;
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
+      }
+    },
+    [mergeProjects, modal, recheckProjectPort]
   );
 
   const unregisterProject = useCallback(async (projectId: string, projectName: string) => {
@@ -781,6 +948,12 @@ export function App() {
   const currentProjectLabel = selectedProject
     ? `${selectedProject.name} (${selectedProject.id}) | health: ${selectedProject.healthStatus ?? "unknown"}`
     : "未选择项目";
+  const selectedProjectStatus = selectedProject?.status ?? "stopped";
+  const selectedProjectHealth = selectedProject?.healthStatus ?? "unknown";
+  const selectedProjectRunning = selectedProjectStatus === "running" || selectedProjectStatus === "starting";
+  const selectedCanStopPortProcess = selectedProject
+    ? !selectedProjectRunning && Boolean(selectedProject.port ?? selectedProject.desiredPort)
+    : false;
 
   return (
     <div className="relative flex h-[100dvh] min-h-[100dvh] flex-col overflow-hidden">
@@ -955,12 +1128,12 @@ export function App() {
             </div>
           </details>
 
-          <section className="mb-4 grid gap-4 xl:grid-cols-[minmax(380px,0.95fr)_minmax(0,1.35fr)]">
+          <section className="mb-4 grid gap-4 xl:grid-cols-[minmax(420px,0.96fr)_minmax(0,1.34fr)]">
             <Card className="border-white/80 bg-white/85 shadow-xl backdrop-blur-md">
               <CardHeader className="flex flex-row items-start justify-between gap-3 pb-4">
                 <div>
                   <CardTitle className="text-base">项目列表</CardTitle>
-                  <CardDescription>核心控制区，选择项目后右侧同步展示实时日志。</CardDescription>
+                  <CardDescription>大规模项目模式：搜索、筛选和紧凑列表浏览。</CardDescription>
                 </div>
                 <ActionFeedbackButton
                   type="button"
@@ -977,176 +1150,270 @@ export function App() {
                 </ActionFeedbackButton>
               </CardHeader>
 
-              <CardContent>
+              <CardContent className="space-y-3">
+                <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_130px_120px_auto]">
+                  <Input
+                    value={projectKeyword}
+                    onChange={(event) => setProjectKeyword(event.target.value)}
+                    placeholder="按名称 / 路径 / ID 搜索"
+                  />
+                  <Select
+                    value={projectStatusFilter}
+                    onValueChange={(value) => setProjectStatusFilter(value as ProjectStatusFilter)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="状态筛选" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {PROJECT_STATUS_OPTIONS.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select value={projectTypeFilter} onValueChange={setProjectTypeFilter}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="类型筛选" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">全部类型</SelectItem>
+                      {projectTypeOptions.map((type) => (
+                        <SelectItem key={type} value={type}>
+                          {type}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    variant={showIssueOnly ? "default" : "outline"}
+                    className="h-10 px-3 text-xs"
+                    onClick={() => setShowIssueOnly((previous) => !previous)}
+                  >
+                    {showIssueOnly ? "仅异常: 开" : "仅异常: 关"}
+                  </Button>
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>
+                    显示 {filteredProjects.length} / {projects.length} 项
+                  </span>
+                  <span>行高模式，适配大量项目</span>
+                </div>
+
                 {projects.length === 0 ? (
                   <p className="text-sm text-slate-500">还没有项目。先输入工作区路径并扫描。</p>
+                ) : filteredProjects.length === 0 ? (
+                  <p className="rounded-md border border-slate-200/80 bg-slate-50/70 px-3 py-5 text-sm text-slate-500">
+                    当前筛选条件下没有匹配项目。
+                  </p>
                 ) : (
-                  <ScrollArea className="h-[67vh] min-h-[400px] rounded-md border border-slate-200/80 bg-white/70 p-2">
-                    <div className="space-y-2">
-                      {projects.map((project) => {
-                        const status = project.status ?? "stopped";
-                        const healthStatus = project.healthStatus ?? "unknown";
-                        const isRunning = status === "running" || status === "starting";
-                        const desiredPort = project.desiredPort ? String(project.desiredPort) : "--";
-                        const displayedPort = project.port ?? project.desiredPort;
-                        const adjusted = project.portAutoAdjusted
-                          ? ` (自动避让 ${desiredPort} -> ${project.port ?? "--"})`
-                          : "";
+                  <CustomScrollbar
+                    ref={projectListRef}
+                    onScroll={(event) => {
+                      setProjectListScrollTop(event.currentTarget.scrollTop);
+                    }}
+                    className="h-[67vh] min-h-[400px] rounded-md border border-slate-200/80 bg-white/70"
+                  >
+                    <div
+                      style={{
+                        height: `${projectListTotalHeight}px`,
+                        minHeight: "100%"
+                      }}
+                    >
+                      <div
+                        className="divide-y divide-slate-200/70"
+                        style={{
+                          transform: `translateY(${projectListOffsetY}px)`
+                        }}
+                      >
+                        {virtualizedProjects.map((project) => {
+                          const status = project.status ?? "stopped";
+                          const healthStatus = project.healthStatus ?? "unknown";
+                          const displayedPort = project.port ?? project.desiredPort;
+                          const isSelected = project.id === selectedProjectId;
 
-                        return (
-                          <article
-                            key={project.id}
-                            className={cn(
-                              "cursor-pointer rounded-lg border bg-white p-3 transition-colors hover:bg-slate-50",
-                              project.id === selectedProjectId ? "border-emerald-300 ring-2 ring-emerald-200" : "border-slate-200"
-                            )}
-                            onClick={() => void selectProject(project)}
-                          >
-                            <div className="flex items-start justify-between gap-3">
+                          return (
+                            <button
+                              key={project.id}
+                              type="button"
+                              className={cn(
+                                "grid h-[76px] w-full cursor-pointer grid-cols-[minmax(0,1fr)_86px] items-center gap-2 px-3 text-left transition-colors",
+                                "md:grid-cols-[minmax(0,1.25fr)_96px_96px_92px]",
+                                isSelected ? "bg-emerald-50/70" : "bg-white/60 hover:bg-slate-50/80"
+                              )}
+                              onClick={() => void selectProject(project)}
+                            >
                               <div className="min-w-0">
                                 <p className="truncate text-sm font-semibold text-slate-900">{project.name}</p>
-                                <p className="mt-1 break-all text-xs text-slate-600">{project.path}</p>
+                                <p className="truncate text-xs text-slate-600">{project.path}</p>
+                                <p className="mt-0.5 text-[11px] uppercase tracking-wide text-slate-400">{project.type}</p>
                               </div>
-                              <Badge className={cn("shrink-0", runtimeStatusBadgeClass(status))}>{status}</Badge>
-                            </div>
-
-                            <p className="mt-2 text-xs text-slate-600">
-                              类型: {project.type} | 端口: {displayedPort ? `:${displayedPort}` : "--"}
-                              {adjusted}
-                            </p>
-
-                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                              健康:
-                              <Badge className={healthBadgeClass(healthStatus)}>{healthStatus}</Badge>
-                            </p>
-
-                            <p className="mt-1 break-all text-xs text-slate-600">
-                              URL:{" "}
-                              {project.healthCheckUrl ? (
-                                <a
-                                  href={project.healthCheckUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="text-cyan-700 underline-offset-2 hover:underline"
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  {project.healthCheckUrl}
-                                </a>
-                              ) : (
-                                "--"
-                              )}
-                            </p>
-
-                            <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-3">
-                              <ActionFeedbackButton
-                                type="button"
-                                size="sm"
-                                disabled={isRunning}
-                                loadingLabel="启动中..."
-                                successLabel="已触发"
-                                errorLabel="启动失败"
-                                onAction={async (event) => {
-                                  event.stopPropagation();
-                                  await startProject(project.path);
-                                }}
-                              >
-                                启动
-                              </ActionFeedbackButton>
-                              <ActionFeedbackButton
-                                type="button"
-                                size="sm"
-                                variant="destructive"
-                                disabled={!isRunning}
-                                loadingLabel="停止中..."
-                                successLabel="已停止"
-                                errorLabel="停止失败"
-                                onAction={async (event) => {
-                                  event.stopPropagation();
-                                  await stopProject(project.id);
-                                }}
-                              >
-                                停止
-                              </ActionFeedbackButton>
-                              <ActionFeedbackButton
-                                type="button"
-                                size="sm"
-                                variant="secondary"
-                                disabled={!isRunning}
-                                loadingLabel="重启中..."
-                                successLabel="已重启"
-                                errorLabel="重启失败"
-                                onAction={async (event) => {
-                                  event.stopPropagation();
-                                  await restartProject(project.id);
-                                }}
-                              >
-                                重启
-                              </ActionFeedbackButton>
-                              <ActionFeedbackButton
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isRunning}
-                                loadingLabel="检测中..."
-                                successLabel="端口已更新"
-                                errorLabel="检测失败"
-                                onAction={async (event) => {
-                                  event.stopPropagation();
-                                  await recheckProjectPort(project);
-                                }}
-                              >
-                                重检端口
-                              </ActionFeedbackButton>
-                              <ActionFeedbackButton
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={!project.port}
-                                loadingLabel="探活中..."
-                                successLabel="探活完成"
-                                errorLabel="探活失败"
-                                onAction={async (event) => {
-                                  event.stopPropagation();
-                                  await checkHealth(project.id);
-                                }}
-                              >
-                                探活
-                              </ActionFeedbackButton>
-                              <ActionFeedbackButton
-                                type="button"
-                                size="sm"
-                                variant="destructive"
-                                loadingLabel="移除中..."
-                                successLabel="已移除"
-                                errorLabel="移除失败"
-                                onAction={async (event) => {
-                                  event.stopPropagation();
-                                  await unregisterProject(project.id, project.name);
-                                }}
-                              >
-                                移除
-                              </ActionFeedbackButton>
-                            </div>
-                          </article>
-                        );
-                      })}
+                              <Badge className={cn("justify-center", runtimeStatusBadgeClass(status))}>{status}</Badge>
+                              <div className="hidden md:flex md:justify-center">
+                                <Badge className={cn("justify-center", healthBadgeClass(healthStatus))}>{healthStatus}</Badge>
+                              </div>
+                              <p className="hidden text-right text-xs font-medium text-slate-700 md:block">
+                                {displayedPort ? `:${displayedPort}` : "--"}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </ScrollArea>
+                  </CustomScrollbar>
                 )}
               </CardContent>
             </Card>
 
             <Card className="border-emerald-100/90 bg-white/88 shadow-xl ring-1 ring-emerald-100/70 backdrop-blur-md">
-              <CardHeader className="pb-4">
-                <CardTitle className="text-base">实时日志（主视图）</CardTitle>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">项目详情与日志</CardTitle>
                 <CardDescription className="truncate">{currentProjectLabel}</CardDescription>
               </CardHeader>
 
-              <CardContent>
+              <CardContent className="space-y-3">
+                {selectedProject ? (
+                  <>
+                    <div className="rounded-lg border border-emerald-100 bg-emerald-50/40 px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge className={runtimeStatusBadgeClass(selectedProjectStatus)}>{selectedProjectStatus}</Badge>
+                        <Badge className={healthBadgeClass(selectedProjectHealth)}>{selectedProjectHealth}</Badge>
+                        <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
+                          类型 {selectedProject.type}
+                        </Badge>
+                        <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
+                          端口 {selectedProject.port ?? selectedProject.desiredPort ?? "--"}
+                        </Badge>
+                      </div>
+                      <p className="mt-2 break-all text-xs text-slate-600">{selectedProject.path}</p>
+                      <p className="mt-1 break-all text-xs text-slate-600">
+                        URL:{" "}
+                        {selectedProject.healthCheckUrl ? (
+                          <a
+                            href={selectedProject.healthCheckUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-cyan-700 underline-offset-2 hover:underline"
+                          >
+                            {selectedProject.healthCheckUrl}
+                          </a>
+                        ) : (
+                          "--"
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        disabled={selectedProjectRunning}
+                        loadingLabel="启动中..."
+                        successLabel="已触发"
+                        errorLabel="启动失败"
+                        onAction={async () => {
+                          await startProject(selectedProject.path);
+                        }}
+                      >
+                        启动
+                      </ActionFeedbackButton>
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        disabled={!selectedProjectRunning}
+                        loadingLabel="停止中..."
+                        successLabel="已停止"
+                        errorLabel="停止失败"
+                        onAction={async () => {
+                          await stopProject(selectedProject.id);
+                        }}
+                      >
+                        停止
+                      </ActionFeedbackButton>
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={!selectedProjectRunning}
+                        loadingLabel="重启中..."
+                        successLabel="已重启"
+                        errorLabel="重启失败"
+                        onAction={async () => {
+                          await restartProject(selectedProject.id);
+                        }}
+                      >
+                        重启
+                      </ActionFeedbackButton>
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={selectedProjectRunning}
+                        loadingLabel="检测中..."
+                        successLabel="端口已更新"
+                        errorLabel="检测失败"
+                        onAction={async () => {
+                          await recheckProjectPort(selectedProject);
+                        }}
+                      >
+                        重检端口
+                      </ActionFeedbackButton>
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!selectedCanStopPortProcess}
+                        loadingLabel="停用中..."
+                        successLabel="已停用"
+                        errorLabel="停用失败"
+                        onAction={async () => {
+                          return stopProjectPortProcess(selectedProject);
+                        }}
+                      >
+                        停用端口进程
+                      </ActionFeedbackButton>
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!selectedProject.port}
+                        loadingLabel="探活中..."
+                        successLabel="探活完成"
+                        errorLabel="探活失败"
+                        onAction={async () => {
+                          await checkHealth(selectedProject.id);
+                        }}
+                      >
+                        探活
+                      </ActionFeedbackButton>
+                      <ActionFeedbackButton
+                        type="button"
+                        size="sm"
+                        variant="destructive"
+                        loadingLabel="移除中..."
+                        successLabel="已移除"
+                        errorLabel="移除失败"
+                        onAction={async () => {
+                          await unregisterProject(selectedProject.id, selectedProject.name);
+                        }}
+                      >
+                        移除
+                      </ActionFeedbackButton>
+                    </div>
+                  </>
+                ) : (
+                  <p className="rounded-md border border-slate-200/80 bg-slate-50/70 px-3 py-4 text-sm text-slate-500">
+                    先从左侧列表选择一个项目，再进行操作和查看日志。
+                  </p>
+                )}
+
                 <CustomScrollbar
                   ref={logViewRef}
                   onScroll={handleLogScroll}
-                  className="h-[67vh] min-h-[400px] rounded-xl border border-slate-700 bg-slate-950 p-3"
+                  className="h-[57vh] min-h-[330px] rounded-xl border border-slate-700 bg-slate-950 p-3"
                 >
                   <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-emerald-100">
                     {logText || "暂无日志输出，先选择一个项目。"}
@@ -1478,6 +1745,31 @@ function formatDuration(seconds: number): string {
     return `${minutes}m ${secs}s`;
   }
   return `${secs}s`;
+}
+
+function buildPortProcessConfirmDescription(port: number, processes: PortProcessInfo[]): string {
+  const preview = processes.slice(0, 5).map((item, index) => {
+    const name = item.name ?? "未知进程";
+    const commandLine = item.commandLine ? ` | ${truncate(item.commandLine, 120)}` : "";
+    return `${index + 1}. PID ${item.pid} | ${name}${commandLine}`;
+  });
+  const omitted = processes.length - preview.length;
+  const omittedLine = omitted > 0 ? [`... 另有 ${omitted} 个进程未展开`] : [];
+
+  return [
+    `确认结束占用端口 :${port} 的监听进程？`,
+    "",
+    "检测到进程：",
+    ...preview,
+    ...omittedLine
+  ].join("\n");
+}
+
+function truncate(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  return `${value.slice(0, maxLength - 3)}...`;
 }
 
 function subscribeToProjectLogs(socket: WebSocket | null, projectId: string): void {

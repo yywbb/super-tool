@@ -73,6 +73,25 @@ export interface RuntimeProject extends ProjectInfo {
   startSpec?: StartSpec;
 }
 
+export interface PortProcessInfo {
+  pid: number;
+  name?: string;
+  commandLine?: string;
+}
+
+export interface InspectPortProcessResult {
+  project: RuntimeProject;
+  port: number;
+  processes: PortProcessInfo[];
+}
+
+export interface StopPortProcessResult {
+  project: RuntimeProject;
+  port: number;
+  occupiedPids: number[];
+  stoppedPids: number[];
+}
+
 export interface LogEvent {
   projectId: string;
   stream: StreamKind;

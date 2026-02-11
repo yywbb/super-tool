@@ -288,6 +288,24 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     }
   });
 
+  app.post("/api/projects/:id/port/stop-process", async (req, res) => {
+    try {
+      const result = await orchestrator.stopPortProcess(req.params.id);
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ error: normalizeError(error) });
+    }
+  });
+
+  app.get("/api/projects/:id/port/processes", async (req, res) => {
+    try {
+      const result = await orchestrator.inspectPortProcess(req.params.id);
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ error: normalizeError(error) });
+    }
+  });
+
   app.post("/api/projects/register", async (req, res) => {
     try {
       const projectPath = String(req.body?.path ?? "").trim();
