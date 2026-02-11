@@ -103,6 +103,15 @@ interface CommonCommand {
   useCount: number;
 }
 
+interface PublicIpRouteInfo {
+  ip?: string;
+  source?: string;
+  fetchedAt?: string;
+  error?: string;
+  localAddress?: string;
+  interfaceName?: string;
+}
+
 interface SystemStatusPayload {
   checkedAt: string;
   service: string;
@@ -123,11 +132,9 @@ interface SystemStatusPayload {
     heapUsedBytes: number;
     heapTotalBytes: number;
   };
-  publicIp: {
-    ip?: string;
-    source?: string;
-    fetchedAt?: string;
-    error?: string;
+  publicIp: PublicIpRouteInfo & {
+    defaultRoute?: PublicIpRouteInfo;
+    directRoute?: PublicIpRouteInfo;
   };
   projects: {
     total: number;
@@ -217,8 +224,7 @@ export function App() {
       }
       if (showIssueOnly) {
         const status = project.status ?? "stopped";
-        const health = project.healthStatus ?? "unknown";
-        const isIssue = status === "error" || health === "unhealthy";
+        const isIssue = status === "error";
         if (!isIssue) {
           return false;
         }
@@ -695,19 +701,6 @@ export function App() {
     }
   }, []);
 
-  const checkHealth = useCallback(
-    async (projectId: string) => {
-      try {
-        const runtime = await requestJson<RuntimeProject>(`/api/projects/${projectId}/health`);
-        mergeProjects([runtime]);
-      } catch (error) {
-        setScanMessage({ text: normalizeError(error), error: true });
-        throw error;
-      }
-    },
-    [mergeProjects]
-  );
-
   const scanWorkspace = useCallback(async () => {
     const trimmedPath = workspacePath.trim();
     if (!trimmedPath) {
@@ -946,10 +939,9 @@ export function App() {
   }, [mergeProjects]);
 
   const currentProjectLabel = selectedProject
-    ? `${selectedProject.name} (${selectedProject.id}) | health: ${selectedProject.healthStatus ?? "unknown"}`
+    ? `${selectedProject.name} (${selectedProject.id})`
     : "未选择项目";
   const selectedProjectStatus = selectedProject?.status ?? "stopped";
-  const selectedProjectHealth = selectedProject?.healthStatus ?? "unknown";
   const selectedProjectRunning = selectedProjectStatus === "running" || selectedProjectStatus === "starting";
   const selectedCanStopPortProcess = selectedProject
     ? !selectedProjectRunning && Boolean(selectedProject.port ?? selectedProject.desiredPort)
@@ -1099,14 +1091,39 @@ export function App() {
                 <>
                   <div className="grid gap-2 lg:grid-cols-2">
                     <div className="rounded border border-slate-200 bg-white/80 px-2.5 py-1.5 text-xs text-slate-700">
-                      <span className="font-medium text-slate-800">公网 IP </span>
-                      {systemStatus.publicIp.ip ?? "--"}
-                      {systemStatus.publicIp.source ? ` (${systemStatus.publicIp.source})` : ""}
-                      <span className="ml-2 text-slate-400">
-                        {systemStatus.publicIp.error
-                          ? `获取失败`
-                          : new Date(systemStatus.publicIp.fetchedAt ?? systemStatus.checkedAt).toLocaleString()}
-                      </span>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-800">公网 IP </span>
+                          {systemStatus.publicIp.ip ?? "--"}
+                          {systemStatus.publicIp.source ? ` (${systemStatus.publicIp.source})` : ""}
+                          <span className="ml-2 text-slate-400">
+                            {systemStatus.publicIp.error
+                              ? `获取失败`
+                              : new Date(systemStatus.publicIp.fetchedAt ?? systemStatus.checkedAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <ActionFeedbackButton
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!systemStatus.publicIp.ip}
+                          className="h-6 shrink-0 px-2 text-[11px]"
+                          loadingLabel="复制中..."
+                          successLabel="已复制"
+                          errorLabel="复制失败"
+                          onAction={async () => {
+                            await copyText(systemStatus.publicIp.ip ?? "");
+                          }}
+                        >
+                          复制 IP
+                        </ActionFeedbackButton>
+                      </div>
+                      <div className="mt-1 break-all text-[11px] text-slate-500">
+                        默认出口 {describePublicIpRoute(systemStatus.publicIp.defaultRoute)}
+                      </div>
+                      <div className="mt-0.5 break-all text-[11px] text-slate-500">
+                        直连出口 {describePublicIpRoute(systemStatus.publicIp.directRoute)}
+                      </div>
                     </div>
                     <div className="rounded border border-slate-200 bg-white/80 px-2.5 py-1.5 text-xs text-slate-700">
                       <span className="font-medium text-slate-800">内存 </span>
@@ -1230,7 +1247,6 @@ export function App() {
                       >
                         {virtualizedProjects.map((project) => {
                           const status = project.status ?? "stopped";
-                          const healthStatus = project.healthStatus ?? "unknown";
                           const displayedPort = project.port ?? project.desiredPort;
                           const isSelected = project.id === selectedProjectId;
 
@@ -1240,7 +1256,7 @@ export function App() {
                               type="button"
                               className={cn(
                                 "grid h-[76px] w-full cursor-pointer grid-cols-[minmax(0,1fr)_86px] items-center gap-2 px-3 text-left transition-colors",
-                                "md:grid-cols-[minmax(0,1.25fr)_96px_96px_92px]",
+                                "md:grid-cols-[minmax(0,1.25fr)_96px_92px]",
                                 isSelected ? "bg-emerald-50/70" : "bg-white/60 hover:bg-slate-50/80"
                               )}
                               onClick={() => void selectProject(project)}
@@ -1251,9 +1267,6 @@ export function App() {
                                 <p className="mt-0.5 text-[11px] uppercase tracking-wide text-slate-400">{project.type}</p>
                               </div>
                               <Badge className={cn("justify-center", runtimeStatusBadgeClass(status))}>{status}</Badge>
-                              <div className="hidden md:flex md:justify-center">
-                                <Badge className={cn("justify-center", healthBadgeClass(healthStatus))}>{healthStatus}</Badge>
-                              </div>
                               <p className="hidden text-right text-xs font-medium text-slate-700 md:block">
                                 {displayedPort ? `:${displayedPort}` : "--"}
                               </p>
@@ -1279,7 +1292,6 @@ export function App() {
                     <div className="rounded-lg border border-emerald-100 bg-emerald-50/40 px-3 py-2.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge className={runtimeStatusBadgeClass(selectedProjectStatus)}>{selectedProjectStatus}</Badge>
-                        <Badge className={healthBadgeClass(selectedProjectHealth)}>{selectedProjectHealth}</Badge>
                         <Badge variant="outline" className="border-slate-300 bg-white/80 text-slate-600">
                           类型 {selectedProject.type}
                         </Badge>
@@ -1287,7 +1299,23 @@ export function App() {
                           端口 {selectedProject.port ?? selectedProject.desiredPort ?? "--"}
                         </Badge>
                       </div>
-                      <p className="mt-2 break-all text-xs text-slate-600">{selectedProject.path}</p>
+                      <div className="mt-2 flex items-start gap-2">
+                        <p className="min-w-0 flex-1 break-all text-xs text-slate-600">{selectedProject.path}</p>
+                        <ActionFeedbackButton
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 shrink-0 px-2 text-[11px]"
+                          loadingLabel="复制中..."
+                          successLabel="已复制"
+                          errorLabel="复制失败"
+                          onAction={async () => {
+                            await copyText(selectedProject.path);
+                          }}
+                        >
+                          复制路径
+                        </ActionFeedbackButton>
+                      </div>
                       <p className="mt-1 break-all text-xs text-slate-600">
                         URL:{" "}
                         {selectedProject.healthCheckUrl ? (
@@ -1374,20 +1402,6 @@ export function App() {
                         }}
                       >
                         停用端口进程
-                      </ActionFeedbackButton>
-                      <ActionFeedbackButton
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={!selectedProject.port}
-                        loadingLabel="探活中..."
-                        successLabel="探活完成"
-                        errorLabel="探活失败"
-                        onAction={async () => {
-                          await checkHealth(selectedProject.id);
-                        }}
-                      >
-                        探活
                       </ActionFeedbackButton>
                       <ActionFeedbackButton
                         type="button"
@@ -1705,17 +1719,6 @@ function runtimeStatusBadgeClass(status: RuntimeStatus): string {
   }
 }
 
-function healthBadgeClass(status: HealthStatus): string {
-  switch (status) {
-    case "healthy":
-      return "border border-emerald-300 bg-emerald-50 text-emerald-700";
-    case "unhealthy":
-      return "border border-red-300 bg-red-50 text-red-700";
-    default:
-      return "border border-slate-300 bg-slate-100 text-slate-700";
-  }
-}
-
 function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) {
     return "0 B";
@@ -1745,6 +1748,49 @@ function formatDuration(seconds: number): string {
     return `${minutes}m ${secs}s`;
   }
   return `${secs}s`;
+}
+
+function describePublicIpRoute(route?: PublicIpRouteInfo): string {
+  if (!route) {
+    return "--";
+  }
+  if (route.ip) {
+    const source = route.source ? ` (${route.source})` : "";
+    const interfaceName = route.interfaceName ? ` | iface ${route.interfaceName}` : "";
+    const localAddress = route.localAddress ? ` | local ${route.localAddress}` : "";
+    return `${route.ip}${source}${interfaceName}${localAddress}`;
+  }
+  if (route.error) {
+    return "不可用";
+  }
+  return "--";
+}
+
+async function copyText(rawValue: string): Promise<void> {
+  const value = rawValue.trim();
+  if (!value) {
+    throw new Error("empty copy value");
+  }
+
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = value;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.left = "-9999px";
+  textarea.style.top = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  textarea.setSelectionRange(0, textarea.value.length);
+  const copied = document.execCommand("copy");
+  document.body.removeChild(textarea);
+  if (!copied) {
+    throw new Error("copy command failed");
+  }
 }
 
 function buildPortProcessConfirmDescription(port: number, processes: PortProcessInfo[]): string {

@@ -14,7 +14,7 @@ export class JavaAdapter implements ProjectAdapter {
   }
 
   getHealthPaths(): string[] {
-    return ["/actuator/health", "/health", "/"];
+    return ["/actuator/health/readiness", "/actuator/health/liveness", "/actuator/health", "/health", "/"];
   }
 
   async checkPreflight(project: ProjectInfo): Promise<PreflightResult> {

@@ -1,6 +1,8 @@
 import express from "express";
 import cors from "cors";
 import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import { access } from "node:fs/promises";
 import path from "node:path";
@@ -488,86 +490,360 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-interface PublicIpResult {
+interface PublicIpProbeResult {
   ip?: string;
   source?: string;
   fetchedAt?: string;
   error?: string;
+  localAddress?: string;
+  interfaceName?: string;
 }
 
-const PUBLIC_IP_PROVIDERS: Array<{ name: string; url: string; mode: "json" | "text" }> = [
-  { name: "ipify", url: "https://api64.ipify.org?format=json", mode: "json" },
-  { name: "ifconfig.me", url: "https://ifconfig.me/ip", mode: "text" },
-  { name: "icanhazip", url: "https://ipv4.icanhazip.com", mode: "text" }
+interface PublicIpResult extends PublicIpProbeResult {
+  defaultRoute?: PublicIpProbeResult;
+  directRoute?: PublicIpProbeResult;
+}
+
+interface PublicIpProvider {
+  name: string;
+  url: string;
+  mode: "json" | "text";
+  ipPath?: string[];
+  priority: number;
+}
+
+interface PublicIpAttemptSuccess {
+  provider: PublicIpProvider;
+  ip: string;
+}
+
+type PublicIpAttemptResult =
+  | { ok: true; provider: PublicIpProvider; ip: string }
+  | { ok: false; provider: PublicIpProvider; error: string };
+
+const PUBLIC_IP_PROVIDERS: PublicIpProvider[] = [
+  // Prefer mainland-oriented providers first. They are less likely to be skewed by overseas split routes.
+  { name: "ipw", url: "https://4.ipw.cn", mode: "text", priority: 1 },
+  { name: "ipip", url: "https://myip.ipip.net", mode: "text", priority: 2 },
+  { name: "ipify", url: "https://api64.ipify.org?format=json", mode: "json", ipPath: ["ip"], priority: 4 },
+  { name: "ifconfig.me", url: "https://ifconfig.me/ip", mode: "text", priority: 5 },
+  { name: "icanhazip", url: "https://ipv4.icanhazip.com", mode: "text", priority: 6 }
 ];
 
 async function resolvePublicIp(timeoutMs = 1800): Promise<PublicIpResult> {
-  const attempts = PUBLIC_IP_PROVIDERS.map(async (provider) => {
-    try {
-      const ip = await fetchPublicIpFromProvider(provider, timeoutMs);
-      return { ip, source: provider.name };
-    } catch (error) {
-      throw new Error(`${provider.name}: ${normalizeError(error)}`);
-    }
-  });
+  const [defaultRoute, directRoute] = await Promise.all([
+    resolvePublicIpViaProviders(timeoutMs),
+    resolveDirectRoutePublicIp(timeoutMs)
+  ]);
 
-  try {
-    const resolved = await Promise.any(attempts);
+  const preferredRoute = defaultRoute.ip ? defaultRoute : directRoute.ip ? directRoute : undefined;
+  if (preferredRoute?.ip) {
     return {
-      ip: resolved.ip,
-      source: resolved.source,
-      fetchedAt: new Date().toISOString()
-    };
-  } catch (error) {
-    let message = "public ip unavailable";
-    if (typeof AggregateError !== "undefined" && error instanceof AggregateError && error.errors.length > 0) {
-      message = error.errors
-        .map((entry) => normalizeError(entry))
-        .join("; ");
-    } else {
-      message = normalizeError(error);
-    }
-
-    return {
-      error: message
+      ip: preferredRoute.ip,
+      source: preferredRoute.source,
+      fetchedAt: preferredRoute.fetchedAt,
+      defaultRoute,
+      directRoute
     };
   }
+
+  const errors = [defaultRoute.error ? `default: ${defaultRoute.error}` : "", directRoute.error ? `direct: ${directRoute.error}` : ""]
+    .filter(Boolean)
+    .join("; ");
+
+  return {
+    error: errors || "public ip unavailable",
+    defaultRoute,
+    directRoute
+  };
+}
+
+async function resolvePublicIpViaProviders(
+  timeoutMs: number,
+  binding?: { name: string; address: string }
+): Promise<PublicIpProbeResult> {
+  const attempts = await Promise.all(
+    PUBLIC_IP_PROVIDERS.map(async (provider): Promise<PublicIpAttemptResult> => {
+      try {
+        const ip = await fetchPublicIpFromProvider(provider, timeoutMs, binding?.address);
+        return { ok: true, provider, ip };
+      } catch (error) {
+        return {
+          ok: false,
+          provider,
+          error: normalizeError(error)
+        };
+      }
+    })
+  );
+
+  const successes = attempts.filter((item): item is { ok: true; provider: PublicIpProvider; ip: string } => item.ok);
+  if (successes.length === 0) {
+    const message = attempts
+      .filter((item): item is { ok: false; provider: PublicIpProvider; error: string } => !item.ok)
+      .map((item) => `${item.provider.name}: ${item.error}`)
+      .join("; ");
+
+    return {
+      error: message || "public ip unavailable",
+      localAddress: binding?.address,
+      interfaceName: binding?.name
+    };
+  }
+
+  const selected = selectPreferredPublicIp(successes);
+  return {
+    ip: selected.ip,
+    source: selected.source,
+    fetchedAt: new Date().toISOString(),
+    localAddress: binding?.address,
+    interfaceName: binding?.name
+  };
+}
+
+function selectPreferredPublicIp(successes: PublicIpAttemptSuccess[]): { ip: string; source: string } {
+  const providerRank = new Map(PUBLIC_IP_PROVIDERS.map((provider, index) => [provider.name, index]));
+  const buckets = new Map<
+    string,
+    {
+      ip: string;
+      providers: PublicIpProvider[];
+      minPriority: number;
+      minRank: number;
+    }
+  >();
+
+  for (const success of successes) {
+    const rank = providerRank.get(success.provider.name) ?? Number.MAX_SAFE_INTEGER;
+    const current = buckets.get(success.ip);
+    if (!current) {
+      buckets.set(success.ip, {
+        ip: success.ip,
+        providers: [success.provider],
+        minPriority: success.provider.priority,
+        minRank: rank
+      });
+      continue;
+    }
+    current.providers.push(success.provider);
+    current.minPriority = Math.min(current.minPriority, success.provider.priority);
+    current.minRank = Math.min(current.minRank, rank);
+  }
+
+  const sorted = [...buckets.values()].sort((left, right) => {
+    if (left.minPriority !== right.minPriority) {
+      return left.minPriority - right.minPriority;
+    }
+    if (left.providers.length !== right.providers.length) {
+      return right.providers.length - left.providers.length;
+    }
+    return left.minRank - right.minRank;
+  });
+
+  const winner = sorted[0];
+  const providerNames = winner.providers
+    .slice()
+    .sort((left, right) => {
+      if (left.priority !== right.priority) {
+        return left.priority - right.priority;
+      }
+      const leftRank = providerRank.get(left.name) ?? Number.MAX_SAFE_INTEGER;
+      const rightRank = providerRank.get(right.name) ?? Number.MAX_SAFE_INTEGER;
+      return leftRank - rightRank;
+    })
+    .map((provider) => provider.name);
+
+  if (providerNames.length <= 1) {
+    return { ip: winner.ip, source: providerNames[0] ?? "provider" };
+  }
+  return {
+    ip: winner.ip,
+    source: `${providerNames[0]} +${providerNames.length - 1}`
+  };
+}
+
+async function resolveDirectRoutePublicIp(timeoutMs: number): Promise<PublicIpProbeResult> {
+  const candidates = collectNonTunnelIpv4Candidates();
+  if (candidates.length === 0) {
+    return { error: "no non-tunnel ipv4 interface detected" };
+  }
+
+  const failures: string[] = [];
+  for (const candidate of candidates) {
+    const probe = await resolvePublicIpViaProviders(timeoutMs, {
+      name: candidate.name,
+      address: candidate.address
+    });
+    if (probe.ip) {
+      return probe;
+    }
+    failures.push(`${candidate.name}/${candidate.address}: ${probe.error ?? "unknown error"}`);
+  }
+
+  return {
+    error: failures.join("; ")
+  };
+}
+
+function collectNonTunnelIpv4Candidates(): Array<{ name: string; address: string; score: number }> {
+  const interfaces = os.networkInterfaces();
+  const candidatesByAddress = new Map<string, { name: string; address: string; score: number }>();
+
+  for (const [name, infos] of Object.entries(interfaces)) {
+    if (!infos || isTunnelInterface(name)) {
+      continue;
+    }
+
+    for (const info of infos) {
+      if (!isIpv4Interface(info) || info.internal) {
+        continue;
+      }
+
+      const address = info.address.trim();
+      if (!address || !isUsableLocalBindAddress(address)) {
+        continue;
+      }
+
+      const score = scoreInterface(name);
+      const existing = candidatesByAddress.get(address);
+      if (!existing || score > existing.score) {
+        candidatesByAddress.set(address, { name, address, score });
+      }
+    }
+  }
+
+  return [...candidatesByAddress.values()].sort(
+    (left, right) => right.score - left.score || left.name.localeCompare(right.name)
+  );
+}
+
+function isIpv4Interface(info: os.NetworkInterfaceInfo): boolean {
+  return info.family === "IPv4";
+}
+
+function isTunnelInterface(name: string): boolean {
+  return /(tun|tap|utun|wintun|tailscale|wg|wireguard|vpn|ppp|ipsec|zerotier|zt|clash|mihomo|sing-box|v2ray|xray|hysteria|trojan|shadowsocks|proxy|meta|docker|veth|vmware|vbox|virtual|hyper-v|bridge)/i.test(name);
+}
+
+function isUsableLocalBindAddress(address: string): boolean {
+  return !address.startsWith("169.254.") && !isIpv4InCidr(address, "198.18.0.0", 15);
+}
+
+function scoreInterface(name: string): number {
+  let score = 0;
+  if (/(ethernet|eth|wlan|wi-?fi|en\d+)/i.test(name)) {
+    score += 4;
+  }
+  if (/(docker|veth|vmware|vbox|virtual|hyper-v|bridge|loopback|hamachi)/i.test(name)) {
+    score -= 3;
+  }
+  return score;
 }
 
 async function fetchPublicIpFromProvider(
-  provider: { name: string; url: string; mode: "json" | "text" },
-  timeoutMs: number
+  provider: PublicIpProvider,
+  timeoutMs: number,
+  localAddress?: string
 ): Promise<string> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, timeoutMs);
-  timer.unref();
+  const payload = await requestTextFromUrl(
+    provider.url,
+    provider.mode === "json" ? "application/json" : "text/plain",
+    timeoutMs,
+    localAddress
+  );
 
-  try {
-    const response = await fetch(provider.url, {
-      signal: controller.signal,
-      headers: {
-        accept: provider.mode === "json" ? "application/json" : "text/plain"
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error(`${provider.name}: HTTP ${response.status}`);
+  if (provider.mode === "json") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      throw new Error(`${provider.name}: invalid json response`);
     }
-
-    if (provider.mode === "json") {
-      const payload = (await response.json()) as { ip?: unknown };
-      if (typeof payload.ip !== "string") {
-        throw new Error(`${provider.name}: invalid response`);
-      }
-      return sanitizeIp(payload.ip);
+    const ipPath = provider.ipPath ?? ["ip"];
+    const value = readJsonStringPath(parsed, ipPath);
+    if (!value) {
+      throw new Error(`${provider.name}: invalid response`);
     }
-
-    return sanitizeIp(await response.text());
-  } finally {
-    clearTimeout(timer);
+    return sanitizeIp(value);
   }
+
+  return sanitizeIp(payload);
+}
+
+function requestTextFromUrl(url: string, accept: string, timeoutMs: number, localAddress?: string): Promise<string> {
+  const target = new URL(url);
+  const transport = target.protocol === "https:" ? https : http;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settleResolve = (value: string) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const settleReject = (error: unknown) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    };
+
+    const request = transport.request(
+      target,
+      {
+        method: "GET",
+        headers: { accept },
+        localAddress
+      },
+      (response) => {
+        const statusCode = response.statusCode ?? 0;
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          body += chunk;
+          if (body.length > 64 * 1024) {
+            request.destroy(new Error("response too large"));
+          }
+        });
+        response.on("error", (error) => {
+          settleReject(error);
+        });
+        response.on("end", () => {
+          if (statusCode < 200 || statusCode >= 300) {
+            settleReject(new Error(`HTTP ${statusCode}`));
+            return;
+          }
+          settleResolve(body);
+        });
+      }
+    );
+
+    const timer = setTimeout(() => {
+      request.destroy(new Error("request timeout"));
+    }, timeoutMs);
+    timer.unref();
+
+    request.on("error", (error) => {
+      settleReject(error);
+    });
+    request.end();
+  });
+}
+
+function readJsonStringPath(payload: unknown, pathParts: string[]): string | undefined {
+  let cursor: unknown = payload;
+  for (const part of pathParts) {
+    if (!cursor || typeof cursor !== "object" || !(part in cursor)) {
+      return undefined;
+    }
+    cursor = (cursor as Record<string, unknown>)[part];
+  }
+  return typeof cursor === "string" ? cursor : undefined;
 }
 
 function sanitizeIp(rawValue: string): string {
@@ -576,10 +852,124 @@ function sanitizeIp(rawValue: string): string {
     throw new Error("empty ip response");
   }
 
-  const compact = value.split("\n")[0].trim();
-  if (!compact) {
-    throw new Error("empty ip response");
+  const firstLine = value.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  let firstLineIp: string | undefined;
+  if (firstLine) {
+    const directCandidate = firstLine.replace(/^['"]|['"]$/g, "");
+    if (net.isIP(directCandidate) !== 0) {
+      if (isPublicInternetIp(directCandidate)) {
+        return directCandidate;
+      }
+      firstLineIp = directCandidate;
+    }
   }
 
-  return compact;
+  const ipv4Candidates = value.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) ?? [];
+  for (const candidate of ipv4Candidates) {
+    if (net.isIP(candidate) !== 4) {
+      continue;
+    }
+    if (isPublicInternetIp(candidate)) {
+      return candidate;
+    }
+  }
+
+  const ipv6Candidates = value.match(/\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b/g) ?? [];
+  for (const candidate of ipv6Candidates) {
+    if (net.isIP(candidate) !== 6) {
+      continue;
+    }
+    if (isPublicInternetIp(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (firstLineIp) {
+    throw new Error(`non-public ip response: ${firstLineIp}`);
+  }
+  if (firstLine) {
+    throw new Error(`invalid ip response: ${firstLine.slice(0, 48)}`);
+  }
+  throw new Error("invalid ip response");
+}
+
+function isPublicInternetIp(ip: string): boolean {
+  const family = net.isIP(ip);
+  if (family === 4) {
+    return isPublicIpv4(ip);
+  }
+  if (family === 6) {
+    return isPublicIpv6(ip);
+  }
+  return false;
+}
+
+function isPublicIpv4(ip: string): boolean {
+  const blockedRanges: Array<[string, number]> = [
+    ["0.0.0.0", 8],
+    ["10.0.0.0", 8],
+    ["100.64.0.0", 10],
+    ["127.0.0.0", 8],
+    ["169.254.0.0", 16],
+    ["172.16.0.0", 12],
+    ["192.0.0.0", 24],
+    ["192.0.2.0", 24],
+    ["192.168.0.0", 16],
+    ["198.18.0.0", 15],
+    ["198.51.100.0", 24],
+    ["203.0.113.0", 24],
+    ["224.0.0.0", 4],
+    ["240.0.0.0", 4]
+  ];
+  return !blockedRanges.some(([networkIp, prefix]) => isIpv4InCidr(ip, networkIp, prefix));
+}
+
+function isPublicIpv6(ip: string): boolean {
+  const normalized = ip.toLowerCase();
+  if (normalized === "::1" || normalized === "::") {
+    return false;
+  }
+  if (normalized.startsWith("fc") || normalized.startsWith("fd")) {
+    return false;
+  }
+  if (normalized.startsWith("fe8") || normalized.startsWith("fe9") || normalized.startsWith("fea") || normalized.startsWith("feb")) {
+    return false;
+  }
+  if (normalized.startsWith("ff")) {
+    return false;
+  }
+  return true;
+}
+
+function isIpv4InCidr(ip: string, networkIp: string, prefixLength: number): boolean {
+  const ipValue = ipv4ToInt(ip);
+  const networkValue = ipv4ToInt(networkIp);
+  if (ipValue === undefined || networkValue === undefined) {
+    return false;
+  }
+  const normalizedPrefix = Math.max(0, Math.min(32, prefixLength));
+  if (normalizedPrefix === 0) {
+    return true;
+  }
+  const mask = (0xffffffff << (32 - normalizedPrefix)) >>> 0;
+  return (ipValue & mask) === (networkValue & mask);
+}
+
+function ipv4ToInt(ip: string): number | undefined {
+  const parts = ip.split(".");
+  if (parts.length !== 4) {
+    return undefined;
+  }
+  let result = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return undefined;
+    }
+    const value = Number(part);
+    if (!Number.isInteger(value) || value < 0 || value > 255) {
+      return undefined;
+    }
+    result = (result << 8) + value;
+  }
+  return result >>> 0;
 }

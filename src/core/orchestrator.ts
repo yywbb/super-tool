@@ -25,6 +25,7 @@ import { ProjectAdapter } from "./adapters/base.js";
 import { ProjectRecognizer } from "./recognizers/base.js";
 
 const HEALTH_POLL_MS = 10000;
+const HEALTH_CHECK_ENABLED = parseHealthCheckEnabled(process.env.SUPER_TOOL_HEALTH_CHECK);
 
 interface PreparedStart {
   startSpec: StartSpec;
@@ -425,6 +426,18 @@ export class Orchestrator extends EventEmitter {
       throw new Error(`Project ${projectId} not found`);
     }
 
+    if (!HEALTH_CHECK_ENABLED) {
+      const disabled: RuntimeProject = {
+        ...current,
+        healthStatus: "unknown",
+        healthCheckedAt: new Date().toISOString(),
+        healthError: undefined
+      };
+      await this.store.upsert(disabled);
+      this.emit("status", disabled);
+      return disabled;
+    }
+
     if ((current.status !== "running" && current.status !== "starting") || !current.port) {
       const notRunning: RuntimeProject = {
         ...current,
@@ -479,15 +492,21 @@ export class Orchestrator extends EventEmitter {
       if (event.status === "running") {
         next.startedAt = current.startedAt ?? event.timestamp;
         next.stoppedAt = undefined;
+        if (!HEALTH_CHECK_ENABLED) {
+          next.healthStatus = "unknown";
+          next.healthError = undefined;
+        }
         this.ensureHealthInterval(event.projectId);
       }
 
       if (event.status === "stopped" || event.status === "error") {
         next.stoppedAt = event.timestamp;
         next.pid = undefined;
-        next.healthStatus = event.status === "error" ? "unhealthy" : "unknown";
-        if (event.status === "error") {
+        next.healthStatus = HEALTH_CHECK_ENABLED && event.status === "error" ? "unhealthy" : "unknown";
+        if (HEALTH_CHECK_ENABLED && event.status === "error") {
           next.healthError = event.error ?? current.lastError;
+        } else {
+          next.healthError = undefined;
         }
         this.clearHealthInterval(event.projectId);
       }
@@ -509,7 +528,7 @@ export class Orchestrator extends EventEmitter {
       await this.store.upsert(next);
       this.emit("status", next);
 
-      if (next.status === "running" && next.port) {
+      if (HEALTH_CHECK_ENABLED && next.status === "running" && next.port) {
         void this.checkProjectHealth(next.id).catch(() => {
           // Health check failures are reflected as unhealthy in polling flow.
         });
@@ -536,23 +555,30 @@ export class Orchestrator extends EventEmitter {
     const pid = pidFromFile?.pid ?? project.pid;
     if (pid && isPidAlive(pid)) {
       const runtimeManagedInMemory = Boolean(this.supervisor.getStartSpec(project.id));
+      const runtimePort = runtimeManagedInMemory ? this.supervisor.getRuntimePort(project.id) : undefined;
       const nextStatus = project.status === "starting" && !runtimeManagedInMemory
         ? "running"
         : project.status;
+      const targetHealthStatus = HEALTH_CHECK_ENABLED ? (project.healthStatus ?? "unknown") : "unknown";
+      const targetHealthError = HEALTH_CHECK_ENABLED ? project.healthError : undefined;
 
       const needsRuntimeUpdate =
         project.status !== nextStatus ||
         project.pid !== pid ||
+        (runtimePort !== undefined && project.port !== runtimePort) ||
         project.stoppedAt !== undefined ||
-        project.healthStatus === undefined;
+        project.healthStatus !== targetHealthStatus ||
+        project.healthError !== targetHealthError;
 
       const next: RuntimeProject = needsRuntimeUpdate
         ? {
           ...project,
           status: nextStatus,
           pid,
+          port: runtimePort ?? project.port,
           stoppedAt: undefined,
-          healthStatus: project.healthStatus ?? "unknown"
+          healthStatus: targetHealthStatus,
+          healthError: targetHealthError
         }
         : project;
 
@@ -648,6 +674,9 @@ export class Orchestrator extends EventEmitter {
   }
 
   private ensureHealthInterval(projectId: string): void {
+    if (!HEALTH_CHECK_ENABLED) {
+      return;
+    }
     if (this.healthIntervals.has(projectId)) {
       return;
     }
@@ -776,4 +805,12 @@ function normalizeError(error: unknown): string {
     return error.message;
   }
   return String(error);
+}
+
+function parseHealthCheckEnabled(rawValue: string | undefined): boolean {
+  const normalized = (rawValue ?? "off").trim().toLowerCase();
+  if (!normalized) {
+    return false;
+  }
+  return ["1", "on", "true", "enabled", "yes"].includes(normalized);
 }
