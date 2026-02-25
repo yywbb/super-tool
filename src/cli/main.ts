@@ -7,7 +7,7 @@ const program = new Command();
 
 program
   .name("super-tool")
-  .description("Start and manage Java, Vue, React projects with CLI + GUI")
+  .description("Start and manage Java, Vue, React, Python projects with CLI + GUI")
   .version("0.1.0")
   .option("--api <url>", "Local API endpoint", process.env.SUPER_TOOL_API ?? "http://127.0.0.1:7777");
 
@@ -37,7 +37,7 @@ program
 
 program
   .command("scan")
-  .description("Scan workspace for Java/Vue/React projects")
+  .description("Scan workspace for Java/Vue/React/Python projects")
   .argument("<path>", "Workspace path")
   .option("--depth <depth>", "Recursive scan depth", "3")
   .action(async (workspacePath: string, options: { depth: string }, command: Command) => {

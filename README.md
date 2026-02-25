@@ -1,6 +1,6 @@
 # Super Tool (MVP)
 
-支持启动和管理 `Java`、`Vue`、`React` 项目，提供统一的 `CLI + GUI`。
+支持启动和管理 `Java`、`Vue`、`React`、`Python` 项目，提供统一的 `CLI + GUI`。
 GUI 技术栈：`React 19 + TypeScript + Vite 7`。
 桌面版技术栈：`Tauri 2 + Rust`（启动时自动拉起本地 Node 服务）。
 存储层：`SQLite`（文件：`.super-tool/super-tool.db`）。
@@ -11,7 +11,7 @@ GUI 技术栈：`React 19 + TypeScript + Vite 7`。
 [CLI] ----\
            -> [Local API Server] -> [Core Orchestrator]
 [GUI] ----/                           |- Project Detector (Recognizer-based)
-                                      |- Adapter Manager (Java / Node adapters)
+                                      |- Adapter Manager (Java / Node / Python adapters)
                                       |- Process Supervisor
                                       |- Log Bus
                                       |- State Store (.super-tool/super-tool.db)
@@ -150,6 +150,13 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
 - Vue/React:
   - 优先执行 `dev`，其次 `start`
   - 自动识别 `pnpm/yarn/npm`
+- Python:
+  - 强标记：`pyproject.toml` / `setup.py` / `setup.cfg` / `Pipfile`
+  - 弱标记：`requirements*.txt` / `poetry.lock`（需同时检测到 `.py` 源码迹象）
+  - 启动策略：
+    - Django: `python manage.py runserver 127.0.0.1:{port}`
+    - 通用脚本: 优先 `main.py/app.py/run.py/server.py`（优先带 `if __name__ == "__main__"` 的入口）
+  - 解释器优先级：项目内 `.venv/venv/env` > 系统 `python` > Windows `py -3`
 - 可扩展机制:
   - `ProjectDetector` 支持注册自定义 `Recognizer`
   - `AdapterManager` 支持注册自定义 `Adapter`（包含预检和启动策略）
@@ -167,6 +174,7 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
 - 健康检查:
   - Java 默认尝试 `/actuator/health`、`/health`、`/`
   - Vue/React 默认 `/`
+  - Python 默认尝试 `/health`、`/healthz`、`/`
   - 运行后自动轮询并写入 `healthStatus`、`healthCheckUrl`
 - 扫描历史持久化:
   - 每次 `scan` 都会保存 `workspacePath/depth/foundCount/projects/scannedAt`

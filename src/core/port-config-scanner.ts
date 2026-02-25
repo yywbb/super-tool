@@ -46,9 +46,16 @@ const NODE_ENV_CANDIDATES = [
   ".env.development",
   ".env.development.local"
 ];
+const PYTHON_ENV_CANDIDATES = [
+  ...NODE_ENV_CANDIDATES,
+  ".env.production",
+  ".env.prod"
+];
 
 const NODE_PORT_ENV_KEYS = ["VITE_PORT", "PORT", "DEV_SERVER_PORT", "SERVER_PORT"];
 const NODE_HOST_ENV_KEYS = ["VITE_HOST", "HOST", "DEV_SERVER_HOST"];
+const PYTHON_PORT_ENV_KEYS = ["PORT", "SERVER_PORT", "FLASK_RUN_PORT", "UVICORN_PORT", "DJANGO_PORT"];
+const PYTHON_HOST_ENV_KEYS = ["HOST", "FLASK_RUN_HOST", "UVICORN_HOST"];
 
 const VITE_CONFIG_CANDIDATES = [
   "vite.config.ts",
@@ -168,6 +175,67 @@ export async function detectNodePortFromConfig(
   if (preferredHost) {
     return {
       host: preferredHost,
+      source: formatEnvSource(envHost.source, envHost.key)
+    };
+  }
+
+  return {};
+}
+
+export async function detectPythonPortFromConfig(projectPath: string): Promise<PortDetectionResult> {
+  const envVars: Record<string, string> = {};
+  const envSources: Record<string, string> = {};
+
+  for (const relativePath of PYTHON_ENV_CANDIDATES) {
+    const absolutePath = path.join(projectPath, relativePath);
+    if (!(await fileExists(absolutePath))) {
+      continue;
+    }
+
+    // eslint-disable-next-line no-await-in-loop
+    const content = await readFile(absolutePath, "utf8");
+    const parsed = parseDotEnvValues(content);
+    for (const [key, value] of Object.entries(parsed)) {
+      envVars[key] = value;
+      envSources[key] = relativePath;
+    }
+  }
+
+  const procfilePath = path.join(projectPath, "Procfile");
+  if (await fileExists(procfilePath)) {
+    const content = await readFile(procfilePath, "utf8");
+    const procfileRuntime = parseProcfileRuntime(content);
+    if (procfileRuntime.port) {
+      return {
+        port: procfileRuntime.port,
+        host: procfileRuntime.host,
+        source: "Procfile"
+      };
+    }
+    if (procfileRuntime.host) {
+      return {
+        host: procfileRuntime.host,
+        source: "Procfile"
+      };
+    }
+  }
+
+  const envPort = resolveEnvKey(envVars, envSources, PYTHON_PORT_ENV_KEYS, parsePortValue);
+  const envHost = resolveEnvKey(envVars, envSources, PYTHON_HOST_ENV_KEYS, normalizeHost);
+  if (envPort.value) {
+    const parsed = parsePortValue(envPort.value);
+    if (parsed) {
+      return {
+        port: parsed,
+        host: envHost.value,
+        source: formatEnvSource(envPort.source, envPort.key)
+      };
+    }
+  }
+
+  if (envHost.value) {
+    return {
+      host: envHost.value,
       source: formatEnvSource(envHost.source, envHost.key)
     };
   }
@@ -411,6 +479,62 @@ function parseInlineEnvAssignments(command: string): Record<string, string> {
   }
 
   return values;
+}
+
+function parseProcfileRuntime(content: string): { port?: number; host?: string } {
+  const lines = content.split(/\r?\n/);
+  let fallbackCommand = "";
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+
+    const delimiterIndex = line.indexOf(":");
+    const processType = delimiterIndex >= 0 ? line.slice(0, delimiterIndex).trim().toLowerCase() : "";
+    const commandLine = delimiterIndex >= 0 ? line.slice(delimiterIndex + 1).trim() : line;
+    if (!commandLine) {
+      continue;
+    }
+
+    if (!fallbackCommand) {
+      fallbackCommand = commandLine;
+    }
+
+    if (processType !== "web") {
+      continue;
+    }
+
+    return parseRuntimeFromCommandLine(commandLine);
+  }
+
+  if (!fallbackCommand) {
+    return {};
+  }
+  return parseRuntimeFromCommandLine(fallbackCommand);
+}
+
+function parseRuntimeFromCommandLine(commandLine: string): { port?: number; host?: string } {
+  const fromFlags = parseScriptRuntimeConfig(commandLine);
+  let host = fromFlags.host;
+  let port = fromFlags.port;
+
+  const hostPortMatch = commandLine.match(/(?:^|\s)(127\.0\.0\.1|0\.0\.0\.0|localhost)\s*:\s*(\d{2,5})(?=\s|$)/i);
+  if (hostPortMatch) {
+    host = normalizeHost(hostPortMatch[1]) ?? host;
+    port = normalizePort(hostPortMatch[2]) ?? port;
+  }
+
+  const djangoPortMatch = commandLine.match(/\brunserver\s+(\d{2,5})(?=\s|$)/i);
+  if (djangoPortMatch) {
+    port = normalizePort(djangoPortMatch[1]) ?? port;
+  }
+
+  return {
+    port,
+    host
+  };
 }
 
 function resolveEnvKey(

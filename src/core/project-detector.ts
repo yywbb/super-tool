@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { JavaRecognizer } from "./recognizers/java-recognizer.js";
 import { NodeRecognizer } from "./recognizers/node-recognizer.js";
+import { PythonRecognizer } from "./recognizers/python-recognizer.js";
 import { normalizeProjectPath } from "./utils.js";
 import { ProjectInfo } from "./types.js";
 import { ProjectRecognizer } from "./recognizers/base.js";
@@ -10,6 +11,10 @@ import { ProjectRecognizer } from "./recognizers/base.js";
 const IGNORED_DIRS = new Set([
   ".git",
   "node_modules",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "site-packages",
   "dist",
   "build",
   "target",
@@ -21,7 +26,7 @@ const HARD_IGNORED_SEGMENTS = new Set(["node_modules"]);
 export class ProjectDetector {
   private readonly recognizers: ProjectRecognizer[];
 
-  constructor(recognizers: ProjectRecognizer[] = [new JavaRecognizer(), new NodeRecognizer()]) {
+  constructor(recognizers: ProjectRecognizer[] = [new JavaRecognizer(), new NodeRecognizer(), new PythonRecognizer()]) {
     this.recognizers = recognizers;
   }
 

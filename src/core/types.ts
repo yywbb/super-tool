@@ -1,4 +1,4 @@
-export type KnownProjectType = "java" | "vue" | "react";
+export type KnownProjectType = "java" | "vue" | "react" | "python";
 export type ProjectType = KnownProjectType | (string & {});
 
 export type PackageManager = "npm" | "pnpm" | "yarn";

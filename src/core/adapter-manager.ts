@@ -1,12 +1,13 @@
 import { ProjectAdapter } from "./adapters/base.js";
 import { JavaAdapter } from "./adapters/java-adapter.js";
 import { NodeAdapter } from "./adapters/node-adapter.js";
+import { PythonAdapter } from "./adapters/python-adapter.js";
 import { ProjectInfo } from "./types.js";
 
 export class AdapterManager {
   private readonly adapters: ProjectAdapter[];
 
-  constructor(adapters: ProjectAdapter[] = [new JavaAdapter(), new NodeAdapter()]) {
+  constructor(adapters: ProjectAdapter[] = [new JavaAdapter(), new NodeAdapter(), new PythonAdapter()]) {
     this.adapters = [...adapters];
   }
 
