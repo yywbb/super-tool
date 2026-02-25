@@ -85,6 +85,21 @@ export interface InspectPortProcessResult {
   processes: PortProcessInfo[];
 }
 
+export interface FileLockProcessInfo {
+  pid: number;
+  name?: string;
+  commandLine?: string;
+  serviceName?: string;
+  source?: string;
+  appType?: number;
+  restartable?: boolean;
+}
+
+export interface InspectFileLockResult {
+  path: string;
+  processes: FileLockProcessInfo[];
+}
+
 export interface StopPortProcessResult {
   project: RuntimeProject;
   port: number;

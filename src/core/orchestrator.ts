@@ -5,12 +5,13 @@ import { probeHealth } from "./health-checker.js";
 import { LogBus } from "./log-bus.js";
 import { PidFileStore } from "./pid-file-store.js";
 import { resolveAvailablePort } from "./port-resolver.js";
-import { inspectListeningProcessesByPort, isPidAlive, stopProcessesByPort } from "./process-utils.js";
+import { inspectFileLockingProcesses, inspectListeningProcessesByPort, isPidAlive, stopProcessesByPort } from "./process-utils.js";
 import { ProcessSupervisor } from "./process-supervisor.js";
 import { ProjectDetector } from "./project-detector.js";
 import { StateStore } from "./state-store.js";
 import {
   CommonCommand,
+  InspectFileLockResult,
   InspectPortProcessResult,
   LogEvent,
   ProjectInfo,
@@ -405,6 +406,15 @@ export class Orchestrator extends EventEmitter {
       port: prepared.targetPort,
       occupiedPids: result.occupiedPids,
       stoppedPids: result.stoppedPids
+    };
+  }
+
+  async inspectFileLocks(targetPath: string): Promise<InspectFileLockResult> {
+    const normalizedPath = normalizeProjectPath(targetPath);
+    const processes = await inspectFileLockingProcesses(normalizedPath);
+    return {
+      path: normalizedPath,
+      processes
     };
   }
 

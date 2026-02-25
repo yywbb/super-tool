@@ -106,6 +106,9 @@ npx tsx src/cli/main.ts port-recheck D:\code\workspace\my-react-app --api http:/
 # 停用项目端口占用进程（按项目 id）
 npx tsx src/cli/main.ts port-stop-process <project-id> --api http://127.0.0.1:7777
 
+# 检测文件/目录被哪些进程占用（类似 Process Explorer）
+npx tsx src/cli/main.ts file-locks D:\code\workspace\demo\foo.txt --api http://127.0.0.1:7777
+
 # 查看状态
 npx tsx src/cli/main.ts status --api http://127.0.0.1:7777
 
@@ -116,6 +119,7 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
 ## API 概览
 
 - `GET /api/health`
+- `GET /api/system/file-locks?path=<file-or-dir>`
 - `GET /api/projects/status`
 - `GET /api/projects/scan?path=<workspace>&depth=3`
 - `GET /api/scans/history?limit=20`
@@ -158,6 +162,7 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
   - 支持一键停用端口占用进程（GUI“停用端口进程”按钮 / CLI `port-stop-process` / API `POST /api/projects/:id/port/stop-process`）
   - 停用端口进程后会自动触发一次端口重检并刷新项目端口状态
   - 停用前会先查询并展示占用进程信息（PID/进程名/命令行摘要）
+  - 支持按路径检测文件/目录占用进程（CLI `file-locks` / API `GET /api/system/file-locks`）
   - 项目运行中不支持手动重检（避免与正在占用的进程冲突），请使用“重启”
 - 健康检查:
   - Java 默认尝试 `/actuator/health`、`/health`、`/`

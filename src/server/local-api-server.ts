@@ -111,6 +111,21 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     });
   });
 
+  app.get("/api/system/file-locks", async (req, res) => {
+    try {
+      const targetPath = String(req.query.path ?? "").trim();
+      if (!targetPath) {
+        res.status(400).json({ error: "query param `path` is required" });
+        return;
+      }
+
+      const result = await orchestrator.inspectFileLocks(targetPath);
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ error: normalizeError(error) });
+    }
+  });
+
   app.get("/api/projects/status", async (_req, res) => {
     const statuses = await orchestrator.refreshStatuses();
     res.json(statuses);

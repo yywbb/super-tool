@@ -295,6 +295,18 @@ program
   });
 
 program
+  .command("file-locks")
+  .description("Inspect which processes are locking one file or directory path")
+  .argument("<path>", "Target file or directory path")
+  .action(async (targetPath: string, _options: unknown, command: Command) => {
+    const api = getApiUrl(command);
+    const result = await apiRequest(`${api}/api/system/file-locks?path=${encodeURIComponent(targetPath)}`, {
+      method: "GET"
+    });
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  });
+
+program
   .command("status")
   .description("List project runtime statuses")
   .action(async (_options: unknown, command: Command) => {
