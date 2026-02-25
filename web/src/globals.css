@@ -24,6 +24,11 @@
     --input: 190 20% 84%;
     --ring: 171 50% 42%;
     --radius: 0.85rem;
+
+    --activity-bar-width: 48px;
+    --sidebar-width: 280px;
+    --status-bar-height: 22px;
+    --titlebar-height: 48px;
   }
 
   * {
@@ -39,12 +44,9 @@
 
   body {
     @apply bg-background text-foreground antialiased;
-    overflow-x: hidden;
+    overflow: hidden;
     font-family: "Space Grotesk", "Segoe UI", sans-serif;
-    background-image:
-      radial-gradient(circle at 88% -12%, hsl(25 88% 79% / 0.34), transparent 36%),
-      radial-gradient(circle at 0% 100%, hsl(165 48% 70% / 0.46), transparent 40%),
-      linear-gradient(140deg, hsl(var(--background)) 0%, hsl(180 35% 95%) 46%, hsl(34 70% 95%) 100%);
+    background: hsl(220 14% 96%);
   }
 
 }
@@ -72,5 +74,22 @@
     width: 0;
     height: 0;
     background: transparent;
+  }
+
+  .activity-bar-icon {
+    @apply relative flex h-12 w-full cursor-pointer items-center justify-center text-slate-400 transition-colors duration-150 hover:text-white;
+  }
+
+  .activity-bar-icon[data-active="true"] {
+    @apply text-white;
+  }
+
+  .activity-bar-icon[data-active="true"]::before {
+    content: "";
+    @apply absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r bg-white;
+  }
+
+  .sidebar-section-title {
+    @apply flex h-9 items-center justify-between px-3 text-xs font-semibold uppercase tracking-wider text-slate-500;
   }
 }
