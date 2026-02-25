@@ -13,6 +13,7 @@ export interface ProjectInfo {
   name: string;
   path: string;
   type: ProjectType;
+  pythonVenvPath?: string;
   packageManager?: PackageManager;
   script?: string;
   desiredPort?: number;

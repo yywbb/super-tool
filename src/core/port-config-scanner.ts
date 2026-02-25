@@ -56,6 +56,7 @@ const NODE_PORT_ENV_KEYS = ["VITE_PORT", "PORT", "DEV_SERVER_PORT", "SERVER_PORT
 const NODE_HOST_ENV_KEYS = ["VITE_HOST", "HOST", "DEV_SERVER_HOST"];
 const PYTHON_PORT_ENV_KEYS = ["PORT", "SERVER_PORT", "FLASK_RUN_PORT", "UVICORN_PORT", "DJANGO_PORT"];
 const PYTHON_HOST_ENV_KEYS = ["HOST", "FLASK_RUN_HOST", "UVICORN_HOST"];
+const PYTHON_SOURCE_CANDIDATES = ["main.py", "app.py", "run.py", "server.py", "manage.py"];
 
 const VITE_CONFIG_CANDIDATES = [
   "vite.config.ts",
@@ -222,20 +223,45 @@ export async function detectPythonPortFromConfig(projectPath: string): Promise<P
 
   const envPort = resolveEnvKey(envVars, envSources, PYTHON_PORT_ENV_KEYS, parsePortValue);
   const envHost = resolveEnvKey(envVars, envSources, PYTHON_HOST_ENV_KEYS, normalizeHost);
+  const envPreferredHost = envHost.value;
   if (envPort.value) {
     const parsed = parsePortValue(envPort.value);
     if (parsed) {
       return {
         port: parsed,
-        host: envHost.value,
+        host: envPreferredHost,
         source: formatEnvSource(envPort.source, envPort.key)
       };
     }
   }
 
-  if (envHost.value) {
+  for (const relativePath of PYTHON_SOURCE_CANDIDATES) {
+    const absolutePath = path.join(projectPath, relativePath);
+    if (!(await fileExists(absolutePath))) {
+      continue;
+    }
+
+    // eslint-disable-next-line no-await-in-loop
+    const content = await readFile(absolutePath, "utf8");
+    const parsed = parsePythonSourceRuntime(content);
+    if (parsed.port) {
+      return {
+        port: parsed.port,
+        host: parsed.host ?? envPreferredHost,
+        source: relativePath
+      };
+    }
+    if (parsed.host) {
+      return {
+        host: parsed.host,
+        source: relativePath
+      };
+    }
+  }
+
+  if (envPreferredHost) {
     return {
-      host: envHost.value,
+      host: envPreferredHost,
       source: formatEnvSource(envHost.source, envHost.key)
     };
   }
@@ -529,6 +555,37 @@ function parseRuntimeFromCommandLine(commandLine: string): { port?: number; host
   const djangoPortMatch = commandLine.match(/\brunserver\s+(\d{2,5})(?=\s|$)/i);
   if (djangoPortMatch) {
     port = normalizePort(djangoPortMatch[1]) ?? port;
+  }
+
+  return {
+    port,
+    host
+  };
+}
+
+function parsePythonSourceRuntime(content: string): { port?: number; host?: string } {
+  let host: string | undefined;
+  let port: number | undefined;
+
+  const hostMatch = content.match(/\bhost\s*=\s*(['"])([^'"`]+)\1/);
+  if (hostMatch) {
+    host = normalizeHost(hostMatch[2]);
+  }
+
+  const explicitPort = content.match(/\bport\s*=\s*(\d{2,5})\b/);
+  if (explicitPort) {
+    port = normalizePort(explicitPort[1]);
+  }
+
+  const djangoHostPort = content.match(/\brunserver\s+([0-9.]+)\s*:\s*(\d{2,5})\b/i);
+  if (djangoHostPort) {
+    host = normalizeHost(djangoHostPort[1]) ?? host;
+    port = normalizePort(djangoHostPort[2]) ?? port;
+  }
+
+  const djangoPort = content.match(/\brunserver\s+(\d{2,5})\b/i);
+  if (!port && djangoPort) {
+    port = normalizePort(djangoPort[1]);
   }
 
   return {

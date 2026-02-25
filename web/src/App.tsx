@@ -40,6 +40,7 @@ interface RuntimeProject {
   name: string;
   path: string;
   type: string;
+  pythonVenvPath?: string;
   status?: RuntimeStatus;
   port?: number;
   desiredPort?: number;
@@ -809,6 +810,56 @@ export function App() {
     }
   }, [modal, refreshStatuses, refreshSystemStatus, suspectedInvalidProjects]);
 
+  const configurePythonVenv = useCallback(
+    async (project: RuntimeProject) => {
+      if (project.type !== "python") {
+        const error = new Error("仅 Python 项目支持虚拟环境设置。");
+        setScanMessage({ text: error.message, error: true });
+        throw error;
+      }
+
+      const result = await modal.formPrompt({
+        title: "设置虚拟环境",
+        description: [
+          "支持填写虚拟环境目录或 python 可执行文件路径。",
+          "相对路径会按项目目录解析。",
+          "留空可清除设置，恢复自动检测。"
+        ].join("\n"),
+        fields: [
+          {
+            key: "venvPath",
+            label: "虚拟环境路径",
+            defaultValue: project.pythonVenvPath ?? "",
+            placeholder: ".venv 或 D:\\code\\my-app\\.venv"
+          }
+        ],
+        confirmLabel: "保存"
+      });
+      if (result === null) {
+        return false;
+      }
+
+      const venvPath = result.venvPath.trim();
+      try {
+        const updated = await requestJson<RuntimeProject>(`/api/projects/${project.id}/python-env`, {
+          method: "POST",
+          body: JSON.stringify({
+            venvPath: venvPath || null
+          })
+        });
+        mergeProjects([updated]);
+        setScanMessage({
+          text: venvPath ? `已设置虚拟环境: ${updated.pythonVenvPath ?? venvPath}` : "已清除虚拟环境设置，恢复自动检测。"
+        });
+        return true;
+      } catch (error) {
+        setScanMessage({ text: normalizeError(error), error: true });
+        throw error;
+      }
+    },
+    [mergeProjects, modal]
+  );
+
   const deleteHistoryItem = useCallback(async (id: number) => {
     try {
       await requestJson<{ deleted: boolean }>(`/api/scans/history/${id}`, {
@@ -1417,6 +1468,11 @@ export function App() {
                           "--"
                         )}
                       </p>
+                      {selectedProject.type === "python" ? (
+                        <p className="mt-1 break-all text-xs text-slate-600">
+                          虚拟环境: {selectedProject.pythonVenvPath ?? "自动检测（.venv / venv / env / 系统 python）"}
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -1502,6 +1558,21 @@ export function App() {
                       >
                         移除
                       </ActionFeedbackButton>
+                      {selectedProject.type === "python" ? (
+                        <ActionFeedbackButton
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          loadingLabel="保存中..."
+                          successLabel="已保存"
+                          errorLabel="保存失败"
+                          onAction={async () => {
+                            return configurePythonVenv(selectedProject);
+                          }}
+                        >
+                          设置虚拟环境
+                        </ActionFeedbackButton>
+                      ) : null}
                     </div>
                   </>
                 ) : (

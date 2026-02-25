@@ -90,6 +90,10 @@ npx tsx src/cli/main.ts register D:\code\workspace\my-react-app --api http://127
 # 从工具列表移除项目（不删源码）
 npx tsx src/cli/main.ts unregister <project-id> --api http://127.0.0.1:7777
 
+# 设置 / 清除 Python 虚拟环境（支持填 venv 目录或 python 可执行文件）
+npx tsx src/cli/main.ts python-venv <project-id> --path .venv --api http://127.0.0.1:7777
+npx tsx src/cli/main.ts python-venv <project-id> --clear --api http://127.0.0.1:7777
+
 # 常用命令维护
 npx tsx src/cli/main.ts commands-add --name "后端编译" --cmd "mvn clean package -DskipTests" --project <project-id> --api http://127.0.0.1:7777
 npx tsx src/cli/main.ts commands-list --api http://127.0.0.1:7777
@@ -126,6 +130,7 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
 - `DELETE /api/scans/history/:id`
 - `DELETE /api/scans/history?path=<workspace>`
 - `POST /api/projects/register` body: `{ "path": "..." }`
+- `POST /api/projects/:id/python-env` body: `{ "venvPath": "..." | null }`
 - `DELETE /api/projects/:id`
 - `GET /api/commands?projectId=<id>`
 - `POST /api/commands` body: `{ "name": "...", "commandLine": "...", "projectId?": "...", "description?": "..." }`
@@ -155,7 +160,10 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
   - 弱标记：`requirements*.txt` / `poetry.lock`（需同时检测到 `.py` 源码迹象）
   - 启动策略：
     - Django: `python manage.py runserver 127.0.0.1:{port}`
-    - 通用脚本: 优先 `main.py/app.py/run.py/server.py`（优先带 `if __name__ == "__main__"` 的入口）
+    - FastAPI: `python -m uvicorn <module>:<app> --host 127.0.0.1 --port {port}`（自动识别 `FastAPI(...)`）
+    - Flask: `python -m flask --app <module>:<app> run --host 127.0.0.1 --port {port}`（自动识别 `Flask(...)`）
+    - 通用脚本：优先 `main.py/app.py/run.py/server.py`（优先带 `if __name__ == "__main__"` 的入口）
+  - 可配置虚拟环境：项目详情按钮或 CLI `python-venv` 支持设置；设置后仅使用该虚拟环境解释器启动
   - 解释器优先级：项目内 `.venv/venv/env` > 系统 `python` > Windows `py -3`
 - 可扩展机制:
   - `ProjectDetector` 支持注册自定义 `Recognizer`
@@ -164,7 +172,8 @@ npx tsx src/cli/main.ts health <project-id> --api http://127.0.0.1:7777
   - 启动前优先从配置文件扫描端口，再做冲突避让
   - Java: `application.yml/.yaml/.properties` 中的 `server.port`
   - Vue/React: `package.json scripts` 里的 `--port/-p`、`.env*` 的 `PORT`、`vite.config.*` / `vue.config.*`
-  - 扫描不到时回退默认值（Java `8080`、Vue `5173`、React `3000`），冲突时自动递增
+  - Python: `.env*`、`Procfile`、`main.py/app.py/run.py/server.py/manage.py` 中的 `host/port` 线索
+  - 扫描不到时回退默认值（Java `8080`、Vue `5173`、React `3000`、Python `8000`，Flask 优先 `5000`），冲突时自动递增
   - 支持手动重检（GUI“重检端口”按钮 / CLI `port-recheck` / API `POST /api/projects/port/recheck`）
   - 支持一键停用端口占用进程（GUI“停用端口进程”按钮 / CLI `port-stop-process` / API `POST /api/projects/:id/port/stop-process`）
   - 停用端口进程后会自动触发一次端口重检并刷新项目端口状态

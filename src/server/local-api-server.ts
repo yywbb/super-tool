@@ -346,6 +346,20 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     }
   });
 
+  app.post("/api/projects/:id/python-env", async (req, res) => {
+    try {
+      const venvPath = typeof req.body?.venvPath === "string"
+        ? req.body.venvPath
+        : req.body?.venvPath === null
+          ? null
+          : undefined;
+      const runtime = await orchestrator.setProjectPythonVenv(req.params.id, venvPath);
+      res.json(runtime);
+    } catch (error) {
+      res.status(400).json({ error: normalizeError(error) });
+    }
+  });
+
   app.delete("/api/projects/:id", async (req, res) => {
     try {
       const removed = await orchestrator.unregisterProject(req.params.id);

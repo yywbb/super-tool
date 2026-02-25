@@ -22,6 +22,7 @@ import {
   StopPortProcessResult
 } from "./types.js";
 import { normalizeProjectPath } from "./utils.js";
+import { resolveConfiguredPythonVenvPath, resolvePythonInterpreterFromConfiguredVenv } from "./python-venv-resolver.js";
 import { ProjectAdapter } from "./adapters/base.js";
 import { ProjectRecognizer } from "./recognizers/base.js";
 
@@ -176,6 +177,41 @@ export class Orchestrator extends EventEmitter {
     return this.store.clearScanHistory(normalized);
   }
 
+  async setProjectPythonVenv(projectId: string, venvPath?: string | null): Promise<RuntimeProject> {
+    const current = this.store.get(projectId);
+    if (!current) {
+      throw new Error(`Project ${projectId} not found`);
+    }
+    if (current.type !== "python") {
+      throw new Error(`Project ${projectId} is not a python project`);
+    }
+
+    const normalizedInput = typeof venvPath === "string" ? venvPath.trim() : "";
+    if (!normalizedInput) {
+      const cleared: RuntimeProject = {
+        ...current,
+        pythonVenvPath: undefined
+      };
+      await this.store.upsert(cleared);
+      this.emit("status", cleared);
+      return cleared;
+    }
+
+    const resolvedVenvPath = resolveConfiguredPythonVenvPath(current.path, normalizedInput);
+    const interpreter = await resolvePythonInterpreterFromConfiguredVenv(current.path, normalizedInput);
+    if (!interpreter) {
+      throw new Error(`Invalid python venv path: ${resolvedVenvPath}`);
+    }
+
+    const next: RuntimeProject = {
+      ...current,
+      pythonVenvPath: resolvedVenvPath
+    };
+    await this.store.upsert(next);
+    this.emit("status", next);
+    return next;
+  }
+
   async cleanupInvalidProjects(): Promise<{
     matched: number;
     removed: number;
@@ -292,6 +328,7 @@ export class Orchestrator extends EventEmitter {
 
     const runtime: RuntimeProject = {
       ...detected,
+      pythonVenvPath: existing?.pythonVenvPath,
       status: "starting",
       port: prepared.selectedPort,
       desiredPort: prepared.desiredPort,

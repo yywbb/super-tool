@@ -233,6 +233,32 @@ program
   });
 
 program
+  .command("python-venv")
+  .description("Set or clear python virtual environment path for a managed python project")
+  .argument("<id>", "Project id")
+  .option("--path <venvPath>", "Virtual environment path or python executable path")
+  .option("--clear", "Clear configured python virtual environment path")
+  .action(
+    async (projectId: string, options: { path?: string; clear?: boolean }, command: Command) => {
+      if (!options.clear && options.path === undefined) {
+        throw new Error("Provide --path <venvPath> or use --clear.");
+      }
+      if (options.clear && options.path !== undefined) {
+        throw new Error("Use either --path or --clear, not both.");
+      }
+
+      const api = getApiUrl(command);
+      const result = await apiRequest(`${api}/api/projects/${projectId}/python-env`, {
+        method: "POST",
+        body: JSON.stringify({
+          venvPath: options.clear ? null : options.path
+        })
+      });
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    }
+  );
+
+program
   .command("start")
   .description("Start a project by path")
   .argument("<path>", "Project path")
