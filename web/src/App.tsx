@@ -739,8 +739,37 @@ export function App() {
       const projectResults = await requestJson<RuntimeProject[]>(
         `/api/projects/scan?path=${encodeURIComponent(trimmedPath)}&depth=4`
       );
-      mergeProjects(projectResults);
-      setScanMessage({ text: `找到 ${projectResults.length} 个可管理项目。` });
+
+      if (projectResults.length === 0) {
+        setScanMessage({ text: "未找到可管理的项目。" });
+        await loadScanHistory(setScanHistory);
+        return true;
+      }
+
+      const selectedKeys = await modal.checklist({
+        title: "选择要添加的项目",
+        description: `在 ${trimmedPath} 下扫描到 ${projectResults.length} 个项目，请选择要添加到列表的项目：`,
+        items: projectResults.map((p) => ({
+          key: p.id,
+          label: `${p.name}  [${p.type}]`,
+          description: p.path,
+        })),
+        confirmLabel: "添加选中项目",
+      });
+
+      if (!selectedKeys || selectedKeys.length === 0) {
+        setScanMessage({ text: "已取消，未添加任何项目。" });
+        await loadScanHistory(setScanHistory);
+        return true;
+      }
+
+      const selectedProjects = projectResults.filter((p) =>
+        selectedKeys.includes(p.id),
+      );
+      mergeProjects(selectedProjects);
+      setScanMessage({
+        text: `已添加 ${selectedProjects.length} / ${projectResults.length} 个项目。`,
+      });
       await loadScanHistory(setScanHistory);
     } catch (error) {
       setScanMessage({ text: normalizeError(error), error: true });
@@ -1993,7 +2022,7 @@ function buildScanConfirmDescription(workspacePath: string): string {
 
   return [
     `确认扫描目录：${normalized}？`,
-    "扫描会自动将识别到的项目加入列表。",
+    "扫描完成后可选择要添加到列表的项目。",
     ...warning
   ].join("\n");
 }

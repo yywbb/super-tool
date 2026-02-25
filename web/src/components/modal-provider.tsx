@@ -47,10 +47,28 @@ export interface FormPromptOptions {
   cancelLabel?: string;
 }
 
+export interface ChecklistItem {
+  key: string;
+  label: string;
+  description?: string;
+}
+
+export interface ChecklistOptions {
+  title?: string;
+  description?: string;
+  items: ChecklistItem[];
+  /** Keys that should be checked initially. Defaults to all items. */
+  defaultChecked?: string[];
+  confirmLabel?: string;
+  cancelLabel?: string;
+}
+
 export interface ModalApi {
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   prompt: (options: PromptOptions) => Promise<string | null>;
   formPrompt: (options: FormPromptOptions) => Promise<Record<string, string> | null>;
+  /** Show a checklist dialog. Returns selected keys, or null if cancelled. */
+  checklist: (options: ChecklistOptions) => Promise<string[] | null>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -73,7 +91,8 @@ type ModalState =
   | { kind: "closed" }
   | { kind: "confirm"; options: ConfirmOptions }
   | { kind: "prompt"; options: PromptOptions; value: string }
-  | { kind: "form"; options: FormPromptOptions; values: Record<string, string> };
+  | { kind: "form"; options: FormPromptOptions; values: Record<string, string> }
+  | { kind: "checklist"; options: ChecklistOptions; checked: Set<string> };
 
 /* -------------------------------------------------------------------------- */
 /*  Provider                                                                  */
@@ -128,7 +147,19 @@ export function ModalProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const api: ModalApi = { confirm, prompt, formPrompt };
+  const checklist = useCallback(
+    (options: ChecklistOptions): Promise<string[] | null> =>
+      new Promise((resolve) => {
+        resolveRef.current = resolve as (r: unknown) => void;
+        const initial = new Set(
+          options.defaultChecked ?? options.items.map((i) => i.key),
+        );
+        setState({ kind: "checklist", options, checked: initial });
+      }),
+    [],
+  );
+
+  const api: ModalApi = { confirm, prompt, formPrompt, checklist };
 
   /* ---- render helpers ---- */
 
@@ -211,6 +242,87 @@ export function ModalProvider({ children }: { children: ReactNode }) {
                 />
               </label>
             ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* checklist dialog */}
+      {state.kind === "checklist" && (
+        <Modal
+          open={isOpen}
+          onClose={() => close(null)}
+          onConfirm={() => close(Array.from(state.checked))}
+          title={state.options.title}
+          description={state.options.description}
+          confirmLabel={state.options.confirmLabel}
+          cancelLabel={state.options.cancelLabel}
+          variant="form"
+        >
+          <div className="flex flex-col gap-1">
+            <label className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground select-none cursor-pointer">
+              <input
+                type="checkbox"
+                className="accent-primary h-3.5 w-3.5 cursor-pointer"
+                checked={state.checked.size === state.options.items.length}
+                ref={(el) => {
+                  if (el) {
+                    el.indeterminate =
+                      state.checked.size > 0 &&
+                      state.checked.size < state.options.items.length;
+                  }
+                }}
+                onChange={() =>
+                  setState((prev) => {
+                    if (prev.kind !== "checklist") return prev;
+                    const allChecked = prev.checked.size === prev.options.items.length;
+                    return {
+                      ...prev,
+                      checked: allChecked
+                        ? new Set<string>()
+                        : new Set(prev.options.items.map((i) => i.key)),
+                    };
+                  })
+                }
+              />
+              全选 ({state.checked.size}/{state.options.items.length})
+            </label>
+
+            <div className="max-h-72 overflow-y-auto border rounded-lg divide-y">
+              {state.options.items.map((item) => (
+                <label
+                  key={item.key}
+                  className="flex items-start gap-2.5 px-3 py-2 hover:bg-accent/50 transition-colors cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    className="accent-primary h-4 w-4 mt-0.5 shrink-0 cursor-pointer"
+                    checked={state.checked.has(item.key)}
+                    onChange={() =>
+                      setState((prev) => {
+                        if (prev.kind !== "checklist") return prev;
+                        const next = new Set(prev.checked);
+                        if (next.has(item.key)) {
+                          next.delete(item.key);
+                        } else {
+                          next.add(item.key);
+                        }
+                        return { ...prev, checked: next };
+                      })
+                    }
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-foreground leading-tight">
+                      {item.label}
+                    </div>
+                    {item.description && (
+                      <div className="text-xs text-muted-foreground mt-0.5 truncate">
+                        {item.description}
+                      </div>
+                    )}
+                  </div>
+                </label>
+              ))}
+            </div>
           </div>
         </Modal>
       )}
