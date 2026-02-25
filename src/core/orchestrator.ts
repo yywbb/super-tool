@@ -176,6 +176,58 @@ export class Orchestrator extends EventEmitter {
     return this.store.clearScanHistory(normalized);
   }
 
+  async cleanupInvalidProjects(): Promise<{
+    matched: number;
+    removed: number;
+    stopped: number;
+    removedIds: string[];
+    failed: Array<{ id: string; name: string; error: string }>;
+  }> {
+    const candidates = this.store.list().filter((project) => isNodeModulesProjectPath(project.path));
+    const result: {
+      matched: number;
+      removed: number;
+      stopped: number;
+      removedIds: string[];
+      failed: Array<{ id: string; name: string; error: string }>;
+    } = {
+      matched: candidates.length,
+      removed: 0,
+      stopped: 0,
+      removedIds: [],
+      failed: []
+    };
+
+    for (const project of candidates) {
+      const wasRunning = project.status === "running" || project.status === "starting";
+      try {
+        const removed = await this.unregisterProject(project.id);
+        if (!removed) {
+          result.failed.push({
+            id: project.id,
+            name: project.name,
+            error: "project not found"
+          });
+          continue;
+        }
+
+        result.removed += 1;
+        if (wasRunning) {
+          result.stopped += 1;
+        }
+        result.removedIds.push(project.id);
+      } catch (error) {
+        result.failed.push({
+          id: project.id,
+          name: project.name,
+          error: normalizeError(error)
+        });
+      }
+    }
+
+    return result;
+  }
+
   async registerProject(projectPath: string): Promise<RuntimeProject> {
     const absolutePath = normalizeProjectPath(projectPath);
     const existing = this.store.findByPath(absolutePath);
@@ -823,4 +875,8 @@ function parseHealthCheckEnabled(rawValue: string | undefined): boolean {
     return false;
   }
   return ["1", "on", "true", "enabled", "yes"].includes(normalized);
+}
+
+function isNodeModulesProjectPath(projectPath: string): boolean {
+  return /[\\/]+node_modules(?:[\\/]|$)/i.test(normalizeProjectPath(projectPath));
 }

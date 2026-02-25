@@ -16,6 +16,7 @@ const IGNORED_DIRS = new Set([
   ".idea",
   ".vscode"
 ]);
+const HARD_IGNORED_SEGMENTS = new Set(["node_modules"]);
 
 export class ProjectDetector {
   private readonly recognizers: ProjectRecognizer[];
@@ -34,6 +35,10 @@ export class ProjectDetector {
 
   async detectProject(projectPath: string): Promise<ProjectInfo | null> {
     const absolutePath = normalizeProjectPath(projectPath);
+    if (containsPathSegment(absolutePath, HARD_IGNORED_SEGMENTS)) {
+      return null;
+    }
+
     for (const recognizer of this.recognizers) {
       // eslint-disable-next-line no-await-in-loop
       const detected = await recognizer.detect(absolutePath);
@@ -66,7 +71,7 @@ export class ProjectDetector {
       }
 
       const dirs = entries.filter((entry) => {
-        return entry.isDirectory() && !IGNORED_DIRS.has(entry.name);
+        return entry.isDirectory() && !IGNORED_DIRS.has(entry.name.toLowerCase());
       });
 
       await Promise.all(
@@ -79,4 +84,14 @@ export class ProjectDetector {
     await walk(absoluteRoot, 0);
     return Array.from(projects.values()).sort((a, b) => a.name.localeCompare(b.name));
   }
+}
+
+function containsPathSegment(targetPath: string, segments: Set<string>): boolean {
+  const normalized = normalizeProjectPath(targetPath);
+  const parts = normalized
+    .split(path.sep)
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+
+  return parts.some((part) => segments.has(part));
 }

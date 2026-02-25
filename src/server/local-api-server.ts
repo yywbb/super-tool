@@ -337,6 +337,15 @@ export async function startLocalApiServer(host: string, port: number): Promise<L
     }
   });
 
+  app.post("/api/projects/cleanup-invalid", async (_req, res) => {
+    try {
+      const result = await orchestrator.cleanupInvalidProjects();
+      res.json(result);
+    } catch (error) {
+      res.status(400).json({ error: normalizeError(error) });
+    }
+  });
+
   app.delete("/api/projects/:id", async (req, res) => {
     try {
       const removed = await orchestrator.unregisterProject(req.params.id);

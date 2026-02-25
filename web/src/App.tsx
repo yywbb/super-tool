@@ -67,6 +67,18 @@ interface StopPortProcessResult {
   stoppedPids: number[];
 }
 
+interface CleanupInvalidProjectsResult {
+  matched: number;
+  removed: number;
+  stopped: number;
+  removedIds: string[];
+  failed: Array<{
+    id: string;
+    name: string;
+    error: string;
+  }>;
+}
+
 interface LogEvent {
   projectId: string;
   stream: StreamKind;
@@ -188,6 +200,9 @@ export function App() {
   const projects = useMemo(() => {
     return Object.values(projectsById).sort((a, b) => a.name.localeCompare(b.name));
   }, [projectsById]);
+  const suspectedInvalidProjects = useMemo(() => {
+    return projects.filter((project) => isNodeModulesProjectPath(project.path));
+  }, [projects]);
 
   const selectedProject = useMemo(() => {
     if (!selectedProjectId) {
@@ -709,6 +724,15 @@ export function App() {
       throw error;
     }
 
+    const confirmed = await modal.confirm({
+      title: "确认扫描",
+      description: buildScanConfirmDescription(trimmedPath),
+      confirmLabel: "开始扫描"
+    });
+    if (!confirmed) {
+      return false;
+    }
+
     setScanMessage({ text: "扫描中..." });
     try {
       const projectResults = await requestJson<RuntimeProject[]>(
@@ -721,7 +745,69 @@ export function App() {
       setScanMessage({ text: normalizeError(error), error: true });
       throw error;
     }
-  }, [mergeProjects, workspacePath]);
+  }, [mergeProjects, modal, workspacePath]);
+
+  const cleanupInvalidProjects = useCallback(async () => {
+    if (suspectedInvalidProjects.length === 0) {
+      setScanMessage({ text: "未发现可清理的误扫项目。" });
+      return true;
+    }
+
+    const confirmed = await modal.confirm({
+      title: "清理误扫项目",
+      description: buildCleanupInvalidProjectsConfirmDescription(suspectedInvalidProjects),
+      confirmLabel: "确认清理",
+      destructive: true
+    });
+    if (!confirmed) {
+      return false;
+    }
+
+    try {
+      const result = await requestJson<CleanupInvalidProjectsResult>("/api/projects/cleanup-invalid", {
+        method: "POST"
+      });
+
+      if (result.removedIds.length > 0) {
+        setProjectsById((previous) => {
+          const next = { ...previous };
+          for (const projectId of result.removedIds) {
+            delete next[projectId];
+          }
+          return next;
+        });
+
+        if (selectedProjectIdRef.current && result.removedIds.includes(selectedProjectIdRef.current)) {
+          setSelectedProjectId(null);
+          selectedProjectIdRef.current = null;
+          setLogText("");
+        }
+      }
+
+      await refreshStatuses();
+      void refreshSystemStatus().catch(() => undefined);
+
+      if (result.failed.length > 0) {
+        setScanMessage({
+          text: `已清理 ${result.removed} 项，失败 ${result.failed.length} 项。`,
+          error: true
+        });
+        return true;
+      }
+
+      if (result.removed === 0) {
+        setScanMessage({ text: "未发现可清理的误扫项目。" });
+        return true;
+      }
+
+      const stoppedHint = result.stopped > 0 ? `，并停止 ${result.stopped} 个运行中的误扫项目` : "";
+      setScanMessage({ text: `已清理误扫项目 ${result.removed} 个${stoppedHint}。` });
+      return true;
+    } catch (error) {
+      setScanMessage({ text: normalizeError(error), error: true });
+      throw error;
+    }
+  }, [modal, refreshStatuses, refreshSystemStatus, suspectedInvalidProjects]);
 
   const deleteHistoryItem = useCallback(async (id: number) => {
     try {
@@ -1444,7 +1530,7 @@ export function App() {
             </CardHeader>
 
             <CardContent className="space-y-4">
-              <div className="grid gap-2 md:grid-cols-[minmax(320px,1fr)_130px_130px]">
+              <div className="grid gap-2 md:grid-cols-[minmax(320px,1fr)_130px_130px_130px]">
                 <Input
                   id="workspacePath"
                   value={workspacePath}
@@ -1478,6 +1564,19 @@ export function App() {
                   }}
                 >
                   添加
+                </ActionFeedbackButton>
+                <ActionFeedbackButton
+                  type="button"
+                  variant="destructive"
+                  disabled={suspectedInvalidProjects.length === 0}
+                  loadingLabel="清理中..."
+                  successLabel="已清理"
+                  errorLabel="清理失败"
+                  onAction={async () => {
+                    return cleanupInvalidProjects();
+                  }}
+                >
+                  清理误扫
                 </ActionFeedbackButton>
               </div>
 
@@ -1809,6 +1908,48 @@ function buildPortProcessConfirmDescription(port: number, processes: PortProcess
     ...preview,
     ...omittedLine
   ].join("\n");
+}
+
+function buildScanConfirmDescription(workspacePath: string): string {
+  const normalized = workspacePath.trim();
+  const warned = /[\\/]+node_modules(?:[\\/]|$)/i.test(normalized);
+  const warning = warned
+    ? [
+      "",
+      "警告：路径位于 node_modules 目录内，通常不是可管理项目目录。"
+    ]
+    : [];
+
+  return [
+    `确认扫描目录：${normalized}？`,
+    "扫描会自动将识别到的项目加入列表。",
+    ...warning
+  ].join("\n");
+}
+
+function buildCleanupInvalidProjectsConfirmDescription(projects: RuntimeProject[]): string {
+  const runningCount = projects.filter((item) => item.status === "running" || item.status === "starting").length;
+  const preview = projects.slice(0, 5).map((item, index) => {
+    return `${index + 1}. ${item.name} | ${truncate(item.path, 120)}`;
+  });
+  const omitted = projects.length - preview.length;
+  const omittedLine = omitted > 0 ? [`... 另有 ${omitted} 项未展开`] : [];
+  const runningLine = runningCount > 0 ? [`注意：其中 ${runningCount} 项正在运行，会先停止再移除。`, ""] : [];
+
+  return [
+    `检测到 ${projects.length} 个疑似误扫项目（路径位于 node_modules）。`,
+    "确认批量移除这些项目？",
+    "仅从工具列表移除，不会删除源码文件。",
+    "",
+    ...runningLine,
+    "示例：",
+    ...preview,
+    ...omittedLine
+  ].join("\n");
+}
+
+function isNodeModulesProjectPath(projectPath: string): boolean {
+  return /[\\/]+node_modules(?:[\\/]|$)/i.test(projectPath.trim());
 }
 
 function truncate(value: string, maxLength: number): string {
